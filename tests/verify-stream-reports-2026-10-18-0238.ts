@@ -114,6 +114,55 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('1. Arcanist\'s buffs on the real
     expect(api.gearSpellLeftOn(ARMOR, table.spells.get(id('Impenetrability V'))!.category, power('Impenetrability VI') + 1)).toBeNull();
   });
 
+  // BUG.classicace-material-names: ClassicACE names a loot piece with its material and ends the line with a full stop
+  // (WorldObject_Magic.cs:624-632, EnchantmentManager.cs:450); the item's own name has no material.
+  it('ClassicACE\'s "on Silver Platemail Breastplate." is the breastplate you wear: a hand cast counts, and the macro casts nothing over it', async () => {
+    know(['Impenetrability V', 'Impenetrability VI']);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => skills(power('Impenetrability VI') + 2, 300);
+    for (const n of ARMOR) api.pushChat(`You cast Impenetrability VI on Silver ${n}.`, 0x07);
+    expect(api.gearSpellLeftOn(ARMOR, table.spells.get(id('Impenetrability V'))!.category, power('Impenetrability V'))).toBeGreaterThan(30 * 60);
+    api.routine.start(ready('mage'));
+    await step(api, host, 4000);
+    expect(host.sent.filter((s) => s === `cast ${id('Impenetrability V')} self`)).toEqual([]);
+  });
+
+  it('…and the macro\'s own cast is timed on each piece it names, so it is cast again once the server says it expired', async () => {
+    know(['Impenetrability V']);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => skills(300, 300);
+    const V = `cast ${id('Impenetrability V')} self`;
+    const cast0 = host.cast;
+    host.cast = (sid, t) => {
+      const r = cast0(sid, t);
+      if (sid === id('Impenetrability V')) setTimeout(() => { for (const n of ARMOR) api.pushChat(`You cast Impenetrability V on Silver ${n}.`, 0x07); api.pushUseDone(0, 'None', null); }, 1200);
+      return r;
+    };
+    api.routine.start(ready('mage'));
+    await step(api, host, 20_000);
+    expect(host.sent.filter((s) => s === V), api.routine.history().join('\n')).toHaveLength(1);
+    for (const n of ARMOR) api.pushChat(`The spell Impenetrability V on Silver ${n} has expired.`, 0x07);
+    await step(api, host, 10_000);
+    expect(host.sent.filter((s) => s === V), api.routine.history().join('\n')).toHaveLength(2);
+  });
+
+  it('…and "blocked by" tells the macro what is on the piece, as ACE\'s "surpassed by" does', async () => {
+    know(['Impenetrability V']);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => skills(300, 300);
+    const V = `cast ${id('Impenetrability V')} self`;
+    const cast0 = host.cast;
+    host.cast = (sid, t) => {
+      const r = cast0(sid, t);
+      if (sid === id('Impenetrability V')) setTimeout(() => { for (const n of ARMOR) api.pushChat(`You cast Impenetrability V on Silver ${n}, but it is blocked by Impenetrability VI.`, 0x07); api.pushUseDone(0, 'None', null); }, 1200);
+      return r;
+    };
+    api.routine.start(ready('mage'));
+    await step(api, host, 20_000);
+    expect(host.sent.filter((s) => s === V)).toHaveLength(1);
+    // V is gone; VI, which the server named, is still on every piece.
+    for (const n of ARMOR) api.pushChat(`The spell Impenetrability V on Silver ${n} has expired.`, 0x07);
+    await step(api, host, 10_000);
+    expect(host.sent.filter((s) => s === V), api.routine.history().join('\n')).toHaveLength(1);
+  });
+
   it('Acid Protection Self III over VI\'s last seconds is VTank\'s level rule, said in the log; with VI\'s 300 + 5 in reach VI is cast', async () => {
     know(['Acid Protection Self III', 'Acid Protection Self VI']);
     const six = id('Acid Protection Self VI');

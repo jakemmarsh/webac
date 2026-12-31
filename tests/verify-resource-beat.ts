@@ -13,11 +13,11 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  WorldReporter, pageResourceSources, RESOURCE_BEAT_VISIBLE_MS, MAX_RESOURCE_BEATS, MAX_WORLD_EVENTS, FIRST_MINUTE_MS,
+  WorldReporter, pageResourceSources, RESOURCE_BEAT_VISIBLE_MS, RESOURCE_BEATS_PER_HOUR, MAX_WORLD_EVENTS, FIRST_MINUTE_MS,
   RESOURCE_BEAT_WHYS, CANVAS_OWNER_LABEL, type WorldEvent, type ResourceBeatEvent, type WorldLeftEvent,
 } from '../packages/renderer/src/telemetry/WorldReporter';
 import {
-  sanitizeClientWorld, RESOURCE_BEATS_MAX, RESOURCE_BEAT_WHYS as BRIDGE_WHYS, type ClientResourceBeatEvent, type ClientWorldLeftEvent,
+  sanitizeClientWorld, RESOURCE_BEAT_WHYS as BRIDGE_WHYS, type ClientResourceBeatEvent, type ClientWorldLeftEvent,
 } from '../services/ws-tcp-bridge/src/clientWorld';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
@@ -86,6 +86,8 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
       textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
       domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, pageLagMs: 120_370, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0, fxIdle: 4, fxMostOn: 7, fxMostOnAt: 'server:320001ffx6',
       contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
+      // TELEM.page-behind: the main thread since page load (no meters, no frames here).
+      winMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, winFrames: 0, winFrameMs: 0, winSteps: 0, winStepMs: 0, winNetMsgs: 0, winNetMs: 0, winStreamMs: 0, winPhaseMs: {},
     });
     for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
     expect(sanitizeClientWorld(b)).toEqual(b);
@@ -197,14 +199,11 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
     expect(got[0]).toMatchObject({ outcome: 'resource_beat', textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, viewRenders: null, glContexts: null });
   });
 
-  it('has its own budget: 64 beats a page, none of them spending the world events\' 20', () => {
+  it('has its own budget: 16 beats an hour, none of them spending the world events\' 20', () => {
     const g = rig('eor', { resourceBeatMs: 2000 });
     g.r.enteredWorld();
-    g.ticks(2000 * (MAX_RESOURCE_BEATS + 10));
-    expect(g.beats()).toHaveLength(MAX_RESOURCE_BEATS);
-    expect(MAX_RESOURCE_BEATS).toBe(RESOURCE_BEATS_MAX);
-    expect(g.beats()[MAX_RESOURCE_BEATS - 1].beat).toBe(MAX_RESOURCE_BEATS);
-    expect(sanitizeClientWorld(g.beats()[MAX_RESOURCE_BEATS - 1])).toEqual(g.beats()[MAX_RESOURCE_BEATS - 1]);
+    g.ticks(3600_000);
+    expect(g.beats()).toHaveLength(RESOURCE_BEATS_PER_HOUR);
     // The world events' budget is untouched: 20 of them still go.
     g.r.left('logout');
     for (let i = 0; i < 30; i++) { g.r.enteredWorld(); g.r.left('logout'); }
@@ -650,6 +649,7 @@ describe('the bridge — resource_beat', () => {
     textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
     domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: 'n:bare:vvs-text', textCanvasLooseAtPct: 92, textCanvasCollected: 3, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, pageLagMs: 120_370, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0, fxIdle: 4, fxMostOn: 7, fxMostOnAt: 'server:320001ffx6',
     contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
+    winMs: 900_000, winFrames: 27_000, winFrameMs: 500_000, winSteps: 3, winStepMs: 40, winNetMsgs: 9000, winNetMs: 21_000, winStreamMs: 300, winPhaseMs: { render: 300_000, routine: 90_000 },
   };
 
   it('keeps a real payload whole and the closed sets match the page\'s', () => {
@@ -659,10 +659,11 @@ describe('the bridge — resource_beat', () => {
 
   it('numbers only, whole and in bounds: anything else is null, and unknown fields are dropped', () => {
     const bad = sanitizeClientWorld({
-      ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
+      ...good, why: 'because', beat: 1_000_001, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
       textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
       domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, textCanvasSettledPeak: 10_000_001, textCanvasLoose: -3, textCanvasLoosePeak: '5', textCanvasLooseAt: 'has space', textCanvasLooseAtPct: '92', textCanvasCollected: -1, textCanvasBurst: 1.5, textCanvasBurstAt: 'Some Player says hi', textCanvasPeakAt: '#' + 'a'.repeat(40), viewCanvases: 10_000_001, viewCanvasesMade: '77', viewRenders: '7', pageLagMs: -5, glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true, fxIdle: -1, fxMostOn: '7', fxMostOnAt: 'Some Player x3',
       contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
+      winMs: -1, winFrames: '3', winFrameMs: 1.5, winSteps: NaN, winStepMs: 8 * 24 * 3600_000, winNetMsgs: 1_000_000_001, winNetMs: [], winStreamMs: true, winPhaseMs: 'render',
       account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
     }) as ClientResourceBeatEvent;
     expect(bad).toEqual({
@@ -671,6 +672,7 @@ describe('the bridge — resource_beat', () => {
       textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
       domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null, viewCanvases: null, viewCanvasesMade: null, viewRenders: null, pageLagMs: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null, fxIdle: null, fxMostOn: null, fxMostOnAt: null,
       contextLossCount: null, landblock: null, screen: null, hidden: null,
+      winMs: null, winFrames: null, winFrameMs: null, winSteps: null, winStepMs: null, winNetMsgs: null, winNetMs: null, winStreamMs: null, winPhaseMs: null,
     });
   });
 

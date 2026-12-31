@@ -21,6 +21,7 @@
  * the `recent` sends (a burst let out in one task spans ~0 ms; a real 40/s flood spans most of the 500 ms window).
  * Telemetry only: no limiter changes.
  */
+import { WindowCap } from './WindowCap.js';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveLimiterSnapshot } from '../network/MovementSync.js';
 import type { MovementEventSource } from '../scene/CameraController.js';
@@ -156,26 +157,27 @@ function safe<T>(f: () => T, fallback: T): T {
 
 export class MoveLimiterReporter {
   private readonly outbox: TelemetryOutbox;
-  private said = false;
+  /** One a world session, and again in a session that goes on for hours. */
+  private cap = new WindowCap(1);
+  private readonly now: () => number;
   /** Limiter engagements this world session (the first is reported). */
   engaged = 0;
 
   constructor(private readonly opts: MoveLimiterReporterOptions) {
-    const now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
-    this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, now, true);
+    this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+    this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, this.now, true);
   }
 
   /** A world session began: the next engagement is reported again. */
   sessionStarted(): void {
-    this.said = false;
+    this.cap = new WindowCap(1);
     this.engaged = 0;
   }
 
-  /** A limiter engaged; the session's first is posted. Returns whether it posted. */
+  /** A limiter engaged; the session's first is posted (and the first after each six hours). Returns whether it posted. */
   engage(limiter: MoveLimiter, snap: MoveLimiterSnapshot): boolean {
     this.engaged++;
-    if (this.said) return false;
-    this.said = true;
+    if (!this.cap.take(this.now())) return false;
     const c: MoveLimiterContext = safe(this.opts.context, { sources: [], fps: 0, routine: null, txPaced: null });
     const p = c.paced ?? null;
     const ev: MoveLimiterEvent = {

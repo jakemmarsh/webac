@@ -298,6 +298,156 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine on a dead spot', () =>
     expect(api.boltStepAside(NEAR)).toEqual(first);
   });
 
+  /**
+   * BUG.dead-spot-no-room-walk-out (JawnTide 2026-12-30, 0x011C02A7 and 0x011C01E1): a corridor nook with two monsters at
+   * 1.5 m leaves no step, and the routine cast from it for 50 s. The nook opens south into a room, which the way in crossed.
+   */
+  const inNook = (x: number, y: number): boolean => Math.abs(x - 80) < 0.9 && y > 13 && y < 21;
+  const inRoom = (x: number, y: number): boolean => x > 70 && x < 90 && y > 2 && y <= 13;
+  const nook = async (o: { from?: [number, number]; f?: Fate } = {}): Promise<void> => {
+    wallTo((x, y) => !inNook(x, y) && !inRoom(x, y));
+    (host as unknown as { roomAhead: () => boolean }).roomAhead = () => false;
+    if (o.from) { host.me.x = o.from[0]; host.me.y = o.from[1]; await step(1000); host.me.x = 80; host.me.y = 20; }
+    monster(NEAR, 'Tumerok Major', 0, 1.5, o.f ?? 'blocked'); monster(NEAR + 1, 'Tumerok Major', 0.5, 1.6, o.f ?? 'blocked');
+  };
+  const nav = (settings: Record<string, string | number | boolean> = {}): RoutineProfile => ({ ...vt({ EnableNav: true, ...settings }), modules: { ...ALL_MODULES_OFF, combat: true, navigation: true } });
+  const walks = (): number => (log().match(/no room to step aside: walking to/g) ?? []).length;
+  const live = (): void => { const v = host.me.y < 14 ? 'hit' : 'blocked'; fate.set(NEAR, v); fate.set(NEAR + 1, v); };
+
+  it('no room for any step: it walks back to open floor and fights from there', async () => {
+    await nook({ from: [80, 7] });
+    api.routine.start(nav());
+    const stirs = stir();
+    await step(40_000, () => { stirs(); live(); });
+    expect(log()).toMatch(/no room to step aside: walking to open floor 13 m south of you to fight from there \(SeekLineOfFire\)/);
+    expect(walks(), log()).toBe(1);
+    expect(shots.filter((s) => s.fate === 'blocked').length, log()).toBeLessThanOrEqual(3);
+    expect(shots.filter((s) => s.fate === 'hit').length, log()).toBeGreaterThan(5);
+    expect(inRoom(host.me.x, host.me.y)).toBe(true);
+  });
+
+  it('a routine that only stands and fights (navigation off) leaves the nook too', async () => {
+    await nook({ from: [80, 7] });
+    api.routine.start(vt());
+    const stirs = stir();
+    await step(40_000, () => { stirs(); live(); });
+    expect(walks(), log()).toBe(1);
+    expect(shots.at(-1)!.fate).toBe('hit');
+    expect(inRoom(host.me.x, host.me.y)).toBe(true);
+  });
+
+  it('one monster that stands still, refused at two bolts: the same walk', async () => {
+    await nook({ from: [80, 7] });
+    host.objs.delete(NEAR + 1);
+    api.routine.start(nav());
+    await step(40_000, live);
+    expect(walks(), log()).toBe(1);
+    expect(shots.at(-1)!.fate).toBe('hit');
+  });
+
+  for (const [why, start] of [
+    ['a held position', () => { api.routine.start(nav()); (api.routine as unknown as { hold: unknown }).hold = { ...((s) => ({ x: s.x, y: s.y }))(api.self()!.pos), meters: 30 }; }],
+    ['SeekLineOfFire off', () => { api.routine.start(nav({ SeekLineOfFire: false })); }],
+  ] as Array<[string, () => void]>) {
+    it(`${why}: no walk, it casts on from the nook`, async () => {
+      await nook({ from: [80, 7] });
+      start();
+      await step(30_000, stir());
+      expect(walks(), log()).toBe(0);
+      expect(moved()).toBeLessThan(0.1);
+      expect(shots.length, log()).toBeGreaterThan(4);
+    });
+  }
+
+  it('the Follow leash bounds it: no place farther than that from the leader, nor with the leader out of sight', async () => {
+    await nook({ from: [80, 7] });
+    await cast(NEAR); wander(NEAR); await cast(NEAR);
+    expect(api.boltSpotDead()).not.toBeNull();
+    const at = (within: number) => api.boltStepAside(NEAR, 0, { stayNear: { name: 'Leader', within } });
+    expect(at(30)).toBeNull();
+    host.add({ guid: 0x50000077, name: 'Leader', itemType: 0x10, objectDescFlags: 0x8, x: 80, y: 19, z: 94 });
+    expect(at(8)).toBeNull();
+    expect(at(30)?.place).toBeDefined();
+  });
+
+  it('every place dead: a few walks, each to another place, then it casts on where it stands', async () => {
+    await nook({ from: [80, 7] });
+    host.me.x = 74; host.me.y = 5; await step(600); host.me.x = 86; await step(600); host.me.y = 11; await step(600); host.me.x = 74; await step(600);
+    host.me.x = 80; host.me.y = 20;
+    api.routine.start(nav());
+    await step(150_000, stir());
+    expect(walks(), log()).toBeGreaterThan(1);
+    expect(walks(), log()).toBeLessThanOrEqual(3);
+    const n = shots.length;
+    await step(20_000, stir());
+    expect(shots.length, log()).toBeGreaterThan(n);
+  });
+
+  it('no walk where the bolts work, after one dead bolt, or while a step has room', async () => {
+    await nook({ from: [80, 7], f: 'resist' });
+    api.routine.start(nav());
+    const stirs = stir();
+    await step(15_000, () => { stirs(); if (shots.length === 2) fate.set(NEAR, 'blocked'); else fate.set(NEAR, 'resist'); });
+    expect(walks(), log()).toBe(0);
+    api.routine.stop();
+    await cast(NEAR, 'blocked'); await cast(NEAR, 'blocked');
+    const roam = {};
+    expect(api.boltStepAside(NEAR, 0, roam)?.place).toBeDefined();
+    (host as unknown as { roomAhead: () => boolean }).roomAhead = () => true;
+    expect(api.boltStepAside(NEAR, 0, roam)).toEqual(api.boltStepAside(NEAR));
+    expect(api.boltStepAside(NEAR, 0, roam)?.place).toBeUndefined();
+  });
+
+  it('never a place beside a portal, nor among monsters not on you yet', async () => {
+    await nook({ from: [80, 7] });
+    await cast(NEAR); await cast(NEAR);
+    expect(api.boltStepAside(NEAR, 0, {})?.place).toBeDefined();
+    host.add({ guid: 0x70000009, name: 'Surface Portal', itemType: 0x10000, objectDescFlags: 0x40000, x: 80, y: 7, z: 94 });
+    expect(api.boltStepAside(NEAR, 0, {})).toBeNull();
+    host.objs.delete(0x70000009);
+    monster(FAR, 'Tumerok Priest', 3, -13, 'hit');
+    expect(api.boltStepAside(NEAR, 0, {})).toBeNull();
+  });
+
+  for (const [why, cut] of [
+    ['your own hand', () => { api.routine.handOver('walk'); }],
+    ['a pause', () => { api.routine.pause(); }],
+    ['a stop', () => { api.routine.stop(); }],
+    ['low health', () => { host.me.health = { current: 60, max: 200 }; }],
+    ['death', () => { host.me.dead = true; }],
+  ] as Array<[string, () => void]>) {
+    it(`${why} ends the walk where it is`, async () => {
+      await nook({ from: [80, 7] });
+      api.routine.start(nav());
+      const stirs = stir();
+      for (let i = 0; i < 400 && moved() < 3; i++) await step(100, stirs);
+      expect(moved(), log()).toBeGreaterThan(2.9);
+      cut();
+      await step(3000);
+      expect(host.me.y, log()).toBeGreaterThan(12);
+    });
+  }
+
+  for (const roams of [true, false]) {
+    it(`a rules routine's attack: ${roams ? 'walks out to open floor too' : 'without leave to, it stays'}`, async () => {
+      await nook({ from: [80, 7] });
+      api.attack(NEAR, { far: true, ...(roams ? { roams } : {}) });
+      await step(20_000, () => { live(); wander(NEAR); host.objs.get(NEAR)!.y = 21.5 + (shots.length % 2); });
+      expect(inRoom(host.me.x, host.me.y)).toBe(roams);
+      if (roams) expect(shots.at(-1)!.fate).toBe('hit');
+    });
+  }
+
+  it('an attack from a held position takes no step at all, though there is room', async () => {
+    monster(FAR, 'Tumerok Priest', 0, 24, 'blocked');
+    const x = host.me.x, y = host.me.y;
+    api.attack(FAR, { far: true, stays: true });
+    let n = 0;
+    await step(20_000, () => { if (shots.length > n) { n = shots.length; wander(FAR); } });
+    expect(shots.length).toBeGreaterThan(1);
+    expect(Math.hypot(host.me.x - x, host.me.y - y)).toBeLessThan(0.1);
+  });
+
   it('attack with a wand steps aside after two, though the monster moves', async () => {
     monster(FAR, 'Tumerok Priest', 0, 24, 'blocked');
     api.attack(FAR);

@@ -236,14 +236,14 @@ export class EnchantmentManager {
    */
   purgeRegistry(): void {
     for (const [key, e] of this.registry) {
-      if ((e.statModType & StatModType.Cooldown) === 0) this.registry.delete(key);
+      if ((e.statModType & StatModType.Cooldown) === 0 && e.duration !== PERMANENT_ENCHANTMENT_DURATION) this.registry.delete(key);
     }
   }
 
-  /** MagicPurgeBadEnchantments — harmful entries only (ACE RemoveAllBadEnchantments). */
+  /** MagicPurgeBadEnchantments — harmful entries only, a worn item's left (ACE RemoveAllBadEnchantments). */
   purgeBadRegistry(): void {
     for (const [key, e] of this.registry) {
-      if ((e.statModType & (StatModType.Beneficial | StatModType.Cooldown)) === 0) this.registry.delete(key);
+      if ((e.statModType & (StatModType.Beneficial | StatModType.Cooldown)) === 0 && e.duration !== PERMANENT_ENCHANTMENT_DURATION) this.registry.delete(key);
     }
   }
 

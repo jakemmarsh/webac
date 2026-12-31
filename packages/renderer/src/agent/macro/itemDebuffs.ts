@@ -121,6 +121,6 @@ export function debuffSources(input: DebuffSourceInput): DebuffSource[] {
  * "quickcasts"); those are read past.
  */
 export function itemCastLine(line: string): { caster: string; spell: string; target: string } | null {
-  const m = /^(.+?) (?:quick)?casts? (?:(?:delayed|extended|enchained|maximized|empowered) )*(.+?) on (.+?)(?:, (?:refreshing|surpassing|but it is surpassed by) .*)?\.?$/.exec(line.trim());
+  const m = /^(.+?) (?:quick)?casts? (?:(?:delayed|extended|enchained|maximized|empowered) )*(.+?) on (.+?)(?:, (?:refreshing|surpassing|but it is (?:surpassed|blocked) by) .*)?\.?$/.exec(line.trim());
   return m ? { caster: m[1], spell: m[2], target: m[3] } : null;
 }

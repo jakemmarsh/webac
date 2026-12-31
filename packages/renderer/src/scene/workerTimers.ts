@@ -47,7 +47,7 @@ export function installWorkerTimers(host: TimerHost, makeWorker: () => TimerWork
     const t = live.get(e.data);
     if (!t) return;
     if (!t.repeat) live.delete(e.data);
-    // A repeating one waits for this before it fires again (pacedBeat.ts), as the native one would.
+    // A repeating one waits for this before it fires again (@ac/network PacedBeat), as the native one would.
     try { t.fn(...t.args); } finally { if (t.repeat) worker.postMessage({ op: 'done', id: e.data }); }
   };
   host.setTimeout = arm(false) as unknown as typeof setTimeout;

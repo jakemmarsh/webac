@@ -338,6 +338,17 @@ describe('agent play reports 2026-10-12 (night)', () => {
       expect(host.sent.filter((s) => s.startsWith('buy'))).toEqual([]);
       expect(api.vendorView().message).toMatch(/sells \(Pyreals; you have 1,500, and only coins pay: trade notes don't\)/);
     });
+    it('a shop with less in stock than asked for: says how many came, not how many were asked for', async () => {
+      host.vendorOpen = { name: 'Grocer Parsal', guid: HEALER, currency: 'Pyreals', items: [{ guid: 0x80007005, name: 'Apple', price: 1 }] } as never;
+      const p = api.buyReported('Apple', 50);
+      await Promise.resolve();
+      run(api, host, 200);
+      host.inv.push({ guid: 0x80007777, name: 'Apple', stack: 10, where: 'main pack' } as never);
+      host.me.pyreals = 1490;
+      const r = (await settle(api, host, p, 20_000))!;
+      expect(r).toMatchObject({ ok: true });
+      expect(r.message).toMatch(/^bought 10 Apple of the 50 asked for/);
+    });
     // Until 2026-12-19 the stale id bought "the same item by name"; with several items of one name that bought another
     // item (tests/verify-agent-vendor-ids-and-equip-covers.ts). Now it buys nothing and gives the id to use.
     it('an id from an earlier listing buys nothing: it says ids change per opening and gives the item\'s id now', async () => {

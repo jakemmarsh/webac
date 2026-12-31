@@ -140,7 +140,8 @@ function workerSession() {
   const ws = FakeWebSocket.last!;
   ws.open();
   ws.receive(connectRequest());
-  const unblock = () => { state.blocked = false; for (const r of inbox.splice(0)) deliver(r); };
+  // In order, as postMessage: what the worker posts meanwhile goes behind what is already waiting.
+  const unblock = () => { while (inbox.length) deliver(inbox.shift()!); state.blocked = false; };
   const disconnects = () => events.filter(e => e.type === 'disconnected');
   return { client, ws, state, unblock, events, disconnects };
 }

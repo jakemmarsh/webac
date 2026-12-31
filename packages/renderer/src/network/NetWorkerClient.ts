@@ -101,7 +101,10 @@ export class NetWorkerClient implements NetConnection {
     const now = this.clock();
     if (reply.snap.at > 0) this.pageLag.note(now, Math.max(0, now - reply.snap.at));
     this.snap = reply.snap;
-    if (reply.t !== 'event') return;
+    if (reply.t !== 'event') {
+      if (reply.beat) this.post({ t: 'seen' }); // the worker holds its next timed snapshot for this
+      return;
+    }
     for (const listener of this.listeners) {
       try {
         listener(reply.event as ConnectionEvent);

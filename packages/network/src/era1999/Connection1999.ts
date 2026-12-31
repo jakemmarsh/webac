@@ -880,6 +880,9 @@ export class Connection1999 implements NetConnection {
 
   /** 0xF7B7: {u32 fileId, u32 dbType, u32 compressedLength, u32 rawLength, zlib data}; dbType 0–2 cell, 3+ portal. */
   private onDddFile(m: Uint8Array): void {
+    // UpdateLoginScreen runs again on a logout to character select and after a delete (Client.cpp:473-485, 611), and pushes
+    // the whole set again while the stamp it took at login is stale: those files are held already (BUG.ac1999-ddd-repush-held).
+    if (this.dddFinished) return;
     const v = new DataView(m.buffer, m.byteOffset, m.byteLength);
     const fileId = v.getUint32(4, true);
     const dbType = v.getUint32(8, true);
@@ -887,14 +890,16 @@ export class Connection1999 implements NetConnection {
     const rawLength = v.getUint32(16, true);
     this.dddFiles.push({ dat: dbType <= 2 ? 'cell' : 'portal', fileId, compressed: m.slice(20, 20 + compressed), rawLength });
     this.dddBytesDone += rawLength;
-    if (this.dddExpected > 0 && !this.dddFinished) this.emitDddProgress();
+    if (this.dddExpected > 0) this.emitDddProgress();
     if (this.dddFiles.length >= this.dddExpected) this.finishDdd();
   }
 
   private finishDdd(): void {
     if (this.dddFinished) return;
     this.dddFinished = true;
-    this.emit({ type: 'datPatch1999', patches: this.dddFiles, portalIteration: this.dddIterations.portal, cellIteration: this.dddIterations.cell });
+    const patches = this.dddFiles;
+    this.dddFiles = []; // handed over: the connection keeps no copy of its own
+    this.emit({ type: 'datPatch1999', patches, portalIteration: this.dddIterations.portal, cellIteration: this.dddIterations.cell });
   }
 
   /** Emit what ClientConnection.processMessage emits for the same end-of-retail message. */

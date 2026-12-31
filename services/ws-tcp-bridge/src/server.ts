@@ -339,14 +339,14 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   // RELEASE.preworld-outcomes — a pre-world visit sends a few events (list, create, enter, leave);
   // retried logins send more. 60 per 10 minutes per address.
   const clientPreworldRate = new SlidingWindowCounter(60, 10 * 60_000, now);
-  // OBS.automation-usage — a page sends at most 30 automation events (AutomationReporter); its own budget, so a
+  // OBS.automation-usage — a page sends at most 30 automation events in six hours (AutomationReporter); its own budget, so a
   // busy automation session never spends the pre-world events' one. 40 per 10 minutes per address.
   const clientAutomationRate = new SlidingWindowCounter(40, 10 * 60_000, now);
   // TELEMETRY.portal-use-failed — portal_use_failed / portal_used (renderer PortalUseReporter: one per portal per
-  // minute, 50 per page) on their own budget, so a portal-hopping evening never spends the pre-world and world events'.
+  // minute, 50 per page in six hours) on their own budget, so a portal-hopping evening never spends the pre-world and world events'.
   const clientPortalRate = new SlidingWindowCounter(40, 10 * 60_000, now);
   // TELEMETRY.refusal-events — refusal (renderer RefusalReporter: the first of each code at once, then a
-  // per-minute count; 200 per page) on its own budget, so a refusal-heavy evening never spends the others'.
+  // per-minute count; 200 per page in six hours) on its own budget, so a refusal-heavy evening never spends the others'.
   const clientRefusalRate = new SlidingWindowCounter(60, 10 * 60_000, now);
   // BUG.telemetry-duplicate-resend — a page resends an event whose send failed after delivery
   // (TelemetryOutbox); each event id is logged once.
@@ -489,7 +489,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       // TELEM.attack-repeat-ended — attack_repeat_ended / attack_repeat_stuck / attack_repeat_stuck_end (renderer AttackRepeatReporter: 6 + 4 + 4 per
       // 10 min per page) share it as well.
       const attackRepeat = body && typeof body === 'object' && isAttackRepeatOutcome((body as { outcome?: unknown }).outcome);
-      // TELEM.attacker-unheld — attacker_unheld / attacker_far (renderer UnheldAttackerReporter: at most 10 per page) too.
+      // TELEM.attacker-unheld — attacker_unheld / attacker_far (renderer UnheldAttackerReporter: at most 10 per page in six hours) too.
       const unheld = body && typeof body === 'object' && isUnheldAttackerOutcome((body as { outcome?: unknown }).outcome);
       // TELEM.bolt-no-effect — bolt_no_effect (renderer BoltOutcomeReporter: at most 9 per 10 min per page) too.
       const bolt = body && typeof body === 'object' && isBoltOutcome((body as { outcome?: unknown }).outcome);

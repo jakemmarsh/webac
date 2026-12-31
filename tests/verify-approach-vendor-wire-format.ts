@@ -20,6 +20,7 @@ import { describe, it, expect } from 'vitest';
 import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
 import { BinaryWriter, GameMessageOpcode, GameEventType } from '@ac/network';
 import type { ApproachVendorData } from '@ac/network';
+import { vendorShopStackSize } from '../packages/renderer/src/ui/VendorShopStack.js';
 
 function event(eventType: number, payload: Uint8Array, headerObjectGuid = 0x50001111) {
   return {
@@ -174,7 +175,7 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
       numItems: 1,
     });
     writeVendorItem(w, {
-      packedStackSize: 7, // finite vendor-side stack — should be overridden by the weenie StackSize field below
+      packedStackSize: 7, // the vendor's stock; the ware's own StackSize below is the stack it was sold as
       guid: 0x50100001, name: 'Iron Longsword', weenieClassId: 1234, iconId: 0x06001a2b,
       itemType: 2,
       weenieFlags: WHF_VALUE | WHF_STACK_SIZE | WHF_MAX_STACK_SIZE | WHF_BURDEN,
@@ -194,10 +195,35 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
     expect(item.value).toBe(250);
     expect(item.burden).toBe(150);
     expect(item.maxStackSize).toBe(20);
-    // The weenie's own StackSize field (3) wins over the vendor-packed fallback (7).
-    expect(item.stackSize).toBe(3);
+    // BUG.vendor-stock-desc-stack — the stock is ItemProfile.amount (VendorItemsUI::UpdateItemsList @ 004c1ea0),
+    // the desc's own stack stays apart (VendorSellPrice divides the value by it).
+    expect(item.stackSize).toBe(7);
+    expect(item.descStackSize).toBe(3);
     // No PluralName flag → undefined (client-side +s/+es fallthrough applies).
     expect(item.pluralName).toBeUndefined();
+  });
+
+  it('BUG.vendor-stock-desc-stack — a player-sold stack is offered at the stock left, or merged, not at the size it was sold in', () => {
+    // CVendor::ResellItemToPlayer / MergeWithExistingInventory (GDL family, AC1999 server) change the amount only.
+    const offered = (amount: number): number | null => {
+      const h = new ServerMessageHandler();
+      let cap: any = null;
+      h.setHandlers({ onApproachVendor: (d: any) => { cap = d; } });
+      const w = new BinaryWriter(160);
+      writeVendorHeader(w, {
+        vendorGuid: 0x50003334, itemTypes: 0x100, minValue: 0, maxValue: 500, dealMagical: false,
+        buyPrice: 1, sellPrice: 1.2, altCurrency: 0, altCurrencyAmount: 0, altCurrencyName: '', numItems: 1,
+      });
+      writeVendorItem(w, {
+        packedStackSize: amount, guid: 0x50100004, name: 'Arrow', weenieClassId: 300, iconId: 0x06002000, itemType: 0x100,
+        weenieFlags: WHF_VALUE | WHF_STACK_SIZE | WHF_MAX_STACK_SIZE, value: 50, stackSize: 50, maxStackSize: 250,
+      });
+      h.handleMessage(event(GameEventType.ApproachVendor, w.toBuffer()));
+      return vendorShopStackSize((cap.parsed as ApproachVendorData).items[0], 0);
+    };
+    expect(offered(20)).toBe(20); // 30 of the 50 were bought back
+    expect(offered(120)).toBe(120); // 70 more were sold into the same row
+    expect(offered(50)).toBe(50); // ACE: the amount is the ware's own stack
   });
 
   it('CORE.10.f — captures PluralName (first conditional field) without disturbing later fields', () => {
@@ -213,7 +239,7 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
       numItems: 1,
     });
     writeVendorItem(w, {
-      packedStackSize: 0,
+      packedStackSize: 50,
       guid: 0x50100003, name: 'Healing Potion', weenieClassId: 640, iconId: 0x060010d2,
       itemType: 0x80,
       weenieFlags: WHF_PLURAL_NAME | WHF_VALUE | WHF_STACK_SIZE | WHF_MAX_STACK_SIZE | WHF_BURDEN,
@@ -246,7 +272,7 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
       numItems: 2,
     });
     writeVendorItem(w, {
-      packedStackSize: 0,
+      packedStackSize: 1,
       guid: 0x50100010, name: 'Enchanted Cap', weenieClassId: 700, iconId: 0x06001351,
       itemType: 2, weenieFlags: WHF_VALUE | WHF_UI_EFFECTS | WHF_STACK_SIZE | WHF_BURDEN,
       value: 900, uiEffects: 0x1, stackSize: 1, burden: 75,
@@ -282,7 +308,7 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
       numItems: 2,
     });
     writeVendorItem(w, {
-      packedStackSize: 0,
+      packedStackSize: 1,
       guid: 0x50100020, name: 'Dagger', weenieClassId: 702, iconId: 0x06001351,
       itemType: 1, weenieFlags: WHF_VALUE | WHF_USABLE | WHF_COMBAT_USE | WHF_STACK_SIZE | WHF_BURDEN,
       value: 50, usable: 1, combatUse: 1, stackSize: 1, burden: 60,
@@ -304,7 +330,7 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
     expect(rock.burden).toBe(5);
   });
 
-  it('falls back to the vendor-packed stack size when the weenie has no StackSize field', () => {
+  it('reads the stock from the profile when the weenie has no StackSize field', () => {
     const h = new ServerMessageHandler();
     let cap: any = null;
     h.setHandlers({ onApproachVendor: (d: any) => { cap = d; } });

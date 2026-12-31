@@ -34,8 +34,15 @@ export const COMPONENTS_MISSING = /don't have all the components|do not have all
  */
 export const SPELL_NOT_KNOWN = /you don't know that spell/i;
 
+/**
+ * The server has no such target where you are, by the refusal's code name: ACE's TargetNotAcquired 0x42C (no text), and
+ * ObjectGone 0x37 on GDLE, ClassicDereth and the AC1999 server (SpellcastingManager.cpp CheckTargetValidity), whose text
+ * is "Unable to move to object!" (BUG.gdl-cast-ghost-target).
+ */
+export const TARGET_MISSING = /\b(?:TargetNotAcquired|ObjectGone)\b/;
+
 /** Reply lines that mean the spell did not take on its target. */
-export const CAST_NOT_LANDED = /resists your spell|you fail to affect|is an invalid target|fizzle|don't have|do not have|don't know that spell|can't|cannot|not enough|unable|refuse|too busy|out of range/i;
+export const CAST_NOT_LANDED = /resists your spell|you fail to affect|is an invalid target|\bfailed to cast\b|fizzle|don't have|do not have|don't know that spell|can't|cannot|not enough|unable|refuse|too busy|out of range/i;
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** "You cast" and ClassicACE's metaspell words before the spell's name. */
@@ -62,7 +69,7 @@ export function castConfirmed(res: AgentResult, spellName: string): boolean {
  */
 export function castTargetsNamed(res: AgentResult, spellName: string): string[] {
   if (!res.ok) return [];
-  const re = new RegExp(`^${YOU_CAST}${esc(spellName)} on (.+?)(?:, (?:refreshing|surpassing|but it is surpassed by) .*)?\\.?$`, 'i');
+  const re = new RegExp(`^${YOU_CAST}${esc(spellName)} on (.+?)(?:, (?:refreshing|surpassing|but it is (?:surpassed|blocked) by) .*)?\\.?$`, 'i');
   const out: string[] = [];
   for (const l of castReplyLines(res)) {
     const m = re.exec(l);

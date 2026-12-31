@@ -22,7 +22,7 @@
  * under STARVED_MS and never over STARVED_MAX_MS, so a hidden tab is still
  * picked up within a second.
  */
-import { BEAT_DONE } from './pacedBeat.js';
+import { BEAT_DONE } from '@ac/network/PacedBeat.js';
 
 export const TICK_MS = 50;
 export const STARVED_MS = 250;

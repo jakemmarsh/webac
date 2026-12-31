@@ -34,6 +34,8 @@ export const VICTIM_DEATH_TEMPLATES: readonly string[] = [
   '{1} sends you to death so violently that even the lifestone flinches!', "Your body is shattered by {1}'s assault!", "The force of {1}'s assualt flattens you!",
   'The thunder of {1} crushing you is followed by the deafening silence of death!', 'Your death is preceded by a sharp, stabbing pain courtesy of {1}!',
   'You were fatally punctured by {1}!', '{1} tears you to ribbons!', "Blistered by {1}'s lightning, you fall!", "{1}'s electricity tears you apart!",
+  // Seedsow (the GDL family's own WeenieObject.cpp GetDeathMessage) where it differs: two of them name no killer.
+  "{1}'s thunder of crushing you is followed by the deafening silence of death!", 'Your death is preceded by a sharp, stabbing pain!', 'You were fatally punctured!',
 ];
 
 /** What players nearby read of someone else's death (`{0}` the victim, `{1}` the killer). ACE, then AC1999's own. */
@@ -53,6 +55,9 @@ export const BROADCAST_DEATH_TEMPLATES: readonly string[] = [
   // AC1999 where it differs.
   "{0}'s body is shattered by {1}'s assault!", "{0}'s death is preceded by a sharp, stabbing pain courtesy of {1}!", '{0} is torn to ribbons by {1}',
   '{1} smites {0} mightily',
+  // The GDL family and AC1999 (WeenieObject.cpp GetDeathMessage, otherMessage).
+  '{1} stops {0} cold!', "{1}'s electricity tears {0} apart!", '{1} slayed {0}!', "Blistered by {1}'s lightning, {0} falls!",
+  "{1}'s thunder of crushing {0} is followed by the deafening silence of death!",
 ];
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

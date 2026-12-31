@@ -5,7 +5,7 @@
 import { VT_OPTIONS, vtOption, vtParseOption } from './vtankOptions.js';
 
 /** Macro settings beyond VTank and their defaults; what each does: packages/renderer/src/agent/beyondVtank.ts. */
-export const BEYOND_MACRO_DEFAULTS = { SkipUnreachableMonsters: true, ProtectFellows: false, ProtectFellowsDistance: 25, OnlyEngaged: false, WeighBoltsByDamage: true, BuffMinLandChance: 75, FollowLeash: 0, FollowThroughPortals: true, FightBeforeBuffs: 60, SeekLineOfFire: true } as const;
+export const BEYOND_MACRO_DEFAULTS = { SkipUnreachableMonsters: true, ProtectFellows: false, ProtectFellowsDistance: 25, OnlyEngaged: false, WeighBoltsByDamage: true, BuffMinLandChance: 75, FollowLeash: 0, FollowThroughPortals: true, FightBeforeBuffs: 60, SeekLineOfFire: true, GuardWalkDistance: 0 } as const;
 
 /** Every setting name something here reads or VirindiTank has (BuffSet: which of the profile's buff sets the macro keeps up). */
 const KNOWN: readonly string[] = [...VT_OPTIONS.map((x) => x.name), ...Object.keys(BEYOND_MACRO_DEFAULTS), 'BuffSet'];

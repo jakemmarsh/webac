@@ -20,7 +20,7 @@ import { eidField } from './eventIds.js';
 import { WEBGL_FAILURE_CAUSES } from './clientErrors.js';
 import { netDiagField, type NetDiag } from './netDiag.js';
 
-export const WORLD_OUTCOMES = ['first_minute', 'world_left', 'resource_beat'] as const;
+export const WORLD_OUTCOMES = ['first_minute', 'world_left', 'resource_beat', 'page_lag'] as const;
 /** TELEM.resource-beat — why a beat went out (renderer WorldReporter RESOURCE_BEAT_WHYS). */
 export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost', 'hidden'] as const;
 export type WorldOutcome = typeof WORLD_OUTCOMES[number];
@@ -277,7 +277,7 @@ const LOSS_COUNT_MAX = 1_000_000;
  * TELEM.resource-beat — the page's live resource counts (renderer WorldReporter ResourceBeatEvent): whole
  * numbers in bounds and closed sets only. Read growth across the beats of one trace (docs/monitoring.md).
  */
-export interface ClientResourceBeatEvent extends WorldIds {
+export interface ClientResourceBeatEvent extends WorldIds, ClientWindowLoad {
   outcome: 'resource_beat';
   why: typeof RESOURCE_BEAT_WHYS[number] | null;
   /** The page's beat number, from 1. */
@@ -339,8 +339,60 @@ export interface ClientResourceBeatEvent extends WorldIds {
   screen: typeof WORLD_SCREENS[number] | null;
   hidden: boolean | null;
 }
-/** The page sends at most this many beats (renderer WorldReporter MAX_RESOURCE_BEATS). */
-export const RESOURCE_BEATS_MAX = 64;
+/** A page's beat number: they go on as long as the page does (16 an hour at most, renderer RESOURCE_BEATS_PER_HOUR; 64 for good until 2026-12-31). */
+const BEAT_NUMBER_MAX = 1_000_000;
+
+/** TELEM.page-behind — what the page's main thread did over a window (renderer telemetry/PageLoad.ts WindowLoad). Null from an older page. */
+export interface ClientWindowLoad {
+  winMs: number | null;
+  winFrames: number | null;
+  winFrameMs: number | null;
+  winSteps: number | null;
+  winStepMs: number | null;
+  winNetMsgs: number | null;
+  winNetMs: number | null;
+  winStreamMs: number | null;
+  winPhaseMs: Record<string, number> | null;
+}
+function windowLoad(b: Record<string, unknown>): ClientWindowLoad {
+  const p = b.winPhaseMs;
+  let phases: Record<string, number> | null = null;
+  if (p && typeof p === 'object' && !Array.isArray(p)) {
+    phases = {};
+    for (const [k, v] of Object.entries(p).slice(0, MAX_PHASE_KEYS)) {
+      const n = uint(v, SESSION_MS);
+      if (n !== null && (FRAME_PHASES as readonly string[]).includes(k)) phases[k] = n;
+    }
+  }
+  return {
+    winMs: uint(b.winMs, SESSION_MS),
+    winFrames: uint(b.winFrames, 1_000_000_000), winFrameMs: uint(b.winFrameMs, SESSION_MS),
+    winSteps: uint(b.winSteps, 1_000_000_000), winStepMs: uint(b.winStepMs, SESSION_MS),
+    winNetMsgs: uint(b.winNetMsgs, 1_000_000_000), winNetMs: uint(b.winNetMs, SESSION_MS),
+    winStreamMs: uint(b.winStreamMs, SESSION_MS),
+    winPhaseMs: phases,
+  };
+}
+
+/** TELEM.page-behind — a page behind the server's messages (renderer WorldReporter PageLagEvent). */
+export const LAG_STEPS = ['behind', 'worse', 'caught_up', 'left'] as const;
+export interface ClientPageLagEvent extends WorldIds, ClientWindowLoad {
+  outcome: 'page_lag';
+  step: typeof LAG_STEPS[number] | null;
+  lagMs: number | null;
+  lagMaxMs: number | null;
+  lagForMs: number | null;
+  lagMsgs: number | null;
+  longHandlerMs: number | null;
+  longHandlerOp: string | null;
+  pageMs: number | null;
+  sessionMs: number | null;
+  serverObjects: number | null;
+  heapMb: number | null;
+  landblock: string | null;
+  screen: typeof WORLD_SCREENS[number] | null;
+  hidden: boolean | null;
+}
 
 /**
  * OBS.context-loss-timeline — the bounded loss list: at most CONTEXT_LOSSES_MAX entries (the rest dropped),
@@ -861,6 +913,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   fromCell: string | null;
   /** TELEM.unasked-move-landing (2026-12-25) — the placement in `cell`'s frame [x, y, z] (m); the last position we had sent within 1 m of it: ms before, m off. Null: none, or an older page. */
   land: [number, number, number] | null;
+  /** TELEM.unasked-move-sent-path: the last positions sent, oldest first. */
+  sent: Array<[number, number | null, number, number, number]> | null;
   sentNearMs: number | null;
   sentNearDist: number | null;
   /** The last AutonomousPosition's contact flag, ms since one with contact / since any, and the sent z over the last contact z (m). */
@@ -1044,6 +1098,19 @@ function resumedRun(v: unknown): [number, number | null] | null {
   const ms = uint(v[0], 86_400_000);
   return ms === null ? null : [ms, metres(v[1], 100_000, 1)];
 }
+
+/** TELEM.unasked-move-sent-path: `sent`, at most 6 rows `[ms, cell & 0xFFFF or null, x, y, z]`; a bad row is dropped. */
+function sentPath(v: unknown): ClientPortalUnaskedMoveEvent['sent'] {
+  if (!Array.isArray(v)) return null;
+  const out: NonNullable<ClientPortalUnaskedMoveEvent['sent']> = [];
+  for (const e of v.slice(0, 6)) {
+    if (!Array.isArray(e) || e.length !== 5) continue;
+    const ms = uint(e[0], 86_400_000), at = landing([e[2], e[3], e[4]]);
+    if (ms === null || !at) continue;
+    out.push([ms, e[1] === null ? null : uint(e[1], 0xffff), ...at]);
+  }
+  return out;
+}
 /** TELEM.unasked-move-landing — [m, m, m]; anything else is null. */
 function landing(v: unknown): ClientPortalUnaskedMoveEvent['land'] {
   if (!Array.isArray(v) || v.length !== 3) return null;
@@ -1143,6 +1210,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       trail: bodyTrail(b.trail),
       hit: bodyHit(b.hit),
       hitAt: hitPlace(b.hitAt),
+      sent: sentPath(b.sent),
       mtsPrevDist: metres(b.mtsPrevDist, 100_000, 1),
       turns: Array.isArray(b.turns) && b.turns.length === 5 ? b.turns.map((d) => metres(d, 180, 1)) : null,
       motion: uint(b.motion, 0xffff),
@@ -1727,7 +1795,7 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
   };
 }
 
-export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent | ClientResourceBeatEvent;
+export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent | ClientResourceBeatEvent | ClientPageLagEvent;
 export type ClientPortalEvent = ClientPortalArrivalHeldEvent | ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent | ClientPortalUnaskedMoveEvent;
 
 function pick<T extends string>(v: unknown, allowed: readonly T[]): T | null {
@@ -1828,7 +1896,7 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
     return {
       outcome, ...ids,
       why: pick(b.why, RESOURCE_BEAT_WHYS),
-      beat: uint(b.beat, RESOURCE_BEATS_MAX),
+      beat: uint(b.beat, BEAT_NUMBER_MAX),
       pageMs: uint(b.pageMs, SESSION_MS),
       sessionMs: uint(b.sessionMs, SESSION_MS),
       visibleMs: uint(b.visibleMs, SESSION_MS),
@@ -1867,6 +1935,25 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       fxMostOn: uint(b.fxMostOn, 1_000_000),
       fxMostOnAt: match(b.fxMostOnAt, /^[A-Za-z0-9_#.:-]{1,40}$/),
       contextLossCount: uint(b.contextLossCount, 100_000),
+      landblock: match(b.landblock, /^[0-9a-f]{4}$/),
+      screen: pick(b.screen, WORLD_SCREENS),
+      hidden: bool(b.hidden),
+      ...windowLoad(b),
+    };
+  }
+  if (outcome === 'page_lag') {
+    return {
+      outcome, ...ids,
+      step: pick(b.step, LAG_STEPS),
+      lagMs: uint(b.lagMs, SESSION_MS), lagMaxMs: uint(b.lagMaxMs, SESSION_MS), lagForMs: uint(b.lagForMs, SESSION_MS),
+      lagMsgs: uint(b.lagMsgs, 1_000_000_000),
+      ...windowLoad(b),
+      longHandlerMs: uint(b.longHandlerMs, SESSION_MS),
+      longHandlerOp: match(b.longHandlerOp, /^[A-Za-z0-9:_]{1,26}$/),
+      pageMs: uint(b.pageMs, SESSION_MS),
+      sessionMs: uint(b.sessionMs, SESSION_MS),
+      serverObjects: uint(b.serverObjects, 1_000_000),
+      heapMb: uint(b.heapMb, 1_000_000),
       landblock: match(b.landblock, /^[0-9a-f]{4}$/),
       screen: pick(b.screen, WORLD_SCREENS),
       hidden: bool(b.hidden),

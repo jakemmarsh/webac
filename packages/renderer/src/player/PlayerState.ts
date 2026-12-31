@@ -252,9 +252,9 @@ export class PlayerState {
    * BUG.patron-allegiance-instance-id-dropped — server-tracked
    * PropertyInstanceId values for the local player. Allegiance(24) and
    * Patron(25) are [SendOnLogin] (PropertyInstanceId.cs:43-46); Monarch(26)
-   * is not SendOnLogin but is re-broadcast live via
-   * GameMessagePublicUpdateInstanceID whenever swear/break-allegiance
-   * changes it (Player_Allegiance.cs / Player_Properties.cs broadcast=true).
+   * is not SendOnLogin: it comes with our own CreateObject (applySelfSubject)
+   * and live through GameMessagePublicUpdateInstanceID when a swear or break
+   * changes it (Player_Allegiance.cs; the GDL family sends no such update).
    * 0 = none/unset. Allegiance(24) is dead in current ACE (never actually
    * set), so it will stay 0 in practice; kept for parity with the wire enum.
    */

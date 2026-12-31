@@ -203,3 +203,12 @@ Why DDD patching can't deliver it: ClassicACE DDDManager diffs by per-file Itera
 **Release 1.6 (dated 2026-12-26, hosted 2026-12-29).** Only `client_cell_1.dat` differs from 1.5 (10010 → 10011): one new dungeon, landblock 0x0373, 617 rooms. Portal, language and highres are 1.5's.
 - **Their files leave out two things the dungeon names:** Surface 0x0800FEC1 (332 of the 617 rooms) and GfxObj 0x0100281E (one room). Those walls and floors draw in our missing-surface magenta (seen locally at 0x03730130 and 0x0373016C); the trees, logs and stumps are fine. The end-of-retail client has no stand-in: D3DPolyRender::SetSurface @ 0059c4d0 reads the surface's type with no null check. Nothing of ours to fix until the operators ship the texture.
 - Local check, two traps: `start-classicace.sh` reuses an existing container with its OLD DAT mount ("DAT files are newer than expected" at the login), so remove the server container first (`docker rm -f classicace-infiltration-server`, the DB stays). And a stock ClassicACE wants 41 skill slots at creation where this set has 53, so creating a character there fails with "you do not have the correct data files": log in to one that exists. The iteration check itself passes.
+
+## What ClassicACE and the GDL family send differently from ACE (webac#46 sweep, 2026-12-31)
+
+- **A refusal.** ACE and Seedsow put the code in the UseDone. ClassicDereth and AC1999 send a WeenieError and then a UseDone of 0. Read both.
+- **A locked door or chest.** The GDL family and AC1999 play the lock sound (0x94; 0x7F on AC1999) and send no words.
+- **A refused purchase.** ClassicACE sends only the UseDone, never 0x00A0. Retail's client frees the pending purchase on VendorInfo (0x004c4ba0) or 0x00A0, so there it would refuse every use and move until a vendor was opened again. Ours also frees it on the UseDone (`respondToShopUseDone`): a deliberate departure, the same in every era.
+- **Item names in ClassicACE's chat** carry the material ("Silver Breastplate"), which the item's own name lacks. Match them with `itemsNamed` (agent/castLines.ts).
+- **Enchantments on an item.** ACE lists them in the appraisal's spell book (0x80000000). The GDL family only marks the changed figures. Use `spellsOnItem` (agent/ownFigures.ts).
+- **A second PlayerDescription.** ClassicACE sends one in mid-session after a character reset or an automatic spend; the handler loads it again.

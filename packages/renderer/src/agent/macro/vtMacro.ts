@@ -29,8 +29,9 @@
  * so each era's own table decides what exists.
  */
 import { PropertyInt, VT_DAMAGE, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
-import { AgentApi } from '../AgentApi.ts';
+import { AgentApi, boltPlaceText, type BoltRoam, type BoltStep } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
+import { mapCoordsText } from '../RoutineEngine.ts';
 import type { AgentItem, AgentResult, AgentSpell } from '../types.ts';
 import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
@@ -45,7 +46,7 @@ import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
 import { componentCounts, componentKey, outOfText, shortagesOf, type Shortage, type SupplySpell } from '../supplies.ts';
-import { castConfirmed, castReplyLines, castTargetsNamed, COMPONENTS_MISSING } from './castReply.ts';
+import { castConfirmed, castReplyLines, castTargetsNamed, COMPONENTS_MISSING, TARGET_MISSING } from './castReply.ts';
 
 /** The server's refusal for lack of mana (ACE Player_Magic, the same words on GDLE and the 1999 server). */
 const NOT_ENOUGH_MANA = /don't have enough mana/i;
@@ -58,6 +59,7 @@ import type { CombatModeName } from '../AgentApi.ts';
 import { isQuickBuff, itemCooldown, planBuffItem, rebuffThreshold, VT_GEM_FOOD_ITEMS } from './buffItems.ts';
 import type { DrainRow } from './drainPlan.ts';
 import { itemCastLine } from './itemDebuffs.ts';
+import { itemsNamed, plainCastLine } from '../castLines.ts';
 import { useWouldPutOn } from './itemUse.ts';
 import { ENCAPSULATED_SPIRIT, isSummoningEssence, petRefusal, planPetRefill, SUMMONING_SKILL } from './petRefill.ts';
 import type { PetEvent } from '../../telemetry/AutomationReporter.ts';
@@ -379,6 +381,70 @@ export class VtMacro {
   /** The last pass that looked for an attack found none, for want of components. */
   private shortOfAttacks = false;
   private static readonly NO_ATTACK = 'the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use)';
+  /** GuardWalkDistance: no line to it for this long (ms), before the walk; and one walk at one monster in this long. */
+  static readonly GUARD_WAIT_MS = 10_000;
+  static readonly GUARD_AGAIN_MS = 60_000;
+  /** Tries at the walk back, this far apart (ms), before where it ended is the guard's place. */
+  static readonly GUARD_BACK_TRIES = 3;
+  static readonly GUARD_BACK_EVERY_MS = 5000;
+  /** Where a guard in place stood before its walk after a line (GuardWalkDistance), until it is back; null: it is there. */
+  private guardPost: { x: number; y: number; z: number; tries: number; at: number } | null = null;
+  /** When it last looked for such a walk, by monster, and how many it took with no line opening since (LINE_WALKS at most). */
+  private guardWalked = new Map<number, { at: number; n: number }>();
+  /** The place a guard left is no longer its to go back to: a new run, or you moved the character yourself. */
+  leavePost(): void { this.guardPost = null; }
+
+  /**
+   * GuardWalkDistance (beyondVtank.ts): the walk by the doorways of a guard in place (navigation off) to a monster hitting,
+   * casting at or coming for it that no line has opened to for GUARD_WAIT_MS, or null. Only from its own place: the next one waits until it is back.
+   */
+  private guardWalk(want: { guid: number; attackingYou?: number; castingAtYou?: unknown; comingAtYou?: string }, since: number, guard: number, stance: Stance, range: number, settings: Record<string, string | number | boolean>): { len: number; run: () => Promise<AgentResult> } | null {
+    const now = this.now();
+    if (!(guard > 0) || (!want.attackingYou && !want.castingAtYou && !want.comingAtYou) || this.guardPost || now - since < VtMacro.GUARD_WAIT_MS) return null;
+    const last = this.guardWalked.get(want.guid) ?? { at: -Infinity, n: 0 };
+    if (now - last.at < VtMacro.GUARD_AGAIN_MS || last.n >= VtMacro.LINE_WALKS) return null;
+    if ((stance !== 'magic' && wieldedWeapon(this.api.inventory())?.kind !== 'caster') || this.staysPut?.() || this.belowMark(settings)) return null;
+    const tried = { at: now, n: last.n };
+    this.guardWalked.set(want.guid, tried);
+    if (this.guardWalked.size > 100) this.guardWalked.delete(this.guardWalked.keys().next().value!);
+    const way = this.api.lineWalk(want.guid, guard), from = this.api.self()?.pos;
+    if (!way || !from) return null;
+    return { len: way.len, run: async () => {
+      tried.n++;
+      this.guardPost = { ...from, tries: 0, at: -Infinity };
+      const r = await this.walkForLine(want.guid, range, settings, () => {
+        const me = this.api.self()?.pos;
+        return me && Math.hypot(me.x - from.x, me.y - from.y) > guard ? `past GuardWalkDistance (${guard} m)` : null;
+      });
+      if (VtMacro.WALK_TAKEN.test(r.message)) this.guardPost = null;
+      return r;
+    } };
+  }
+  /** A walk another order (yours) ended: where to stand is yours to say. */
+  private static readonly WALK_TAKEN = /interrupted|replaced by|you died|took over/;
+
+  /** The walk back to the place a guard left (guardWalk), once there is nothing to fight or loot; null when it is there. */
+  private guardBackStep(settings: Record<string, string | number | boolean>, me: { x: number; y: number; z: number }): VtStep | null {
+    const post = this.guardPost;
+    if (!post) return null;
+    const off = Math.hypot(me.x - post.x, me.y - post.y);
+    // There; or a portal, a recall or a hold since: no place to go back to.
+    if ((off <= 1.5 && Math.abs(me.z - post.z) < AgentApi.OTHER_FLOOR_M) || off > VtMacro.LINE_WALK_MAX_M || this.staysPut?.()) { this.guardPost = null; return null; }
+    if (this.now() - post.at < VtMacro.GUARD_BACK_EVERY_MS) return null;
+    return { label: `back to the place it guards (${off.toFixed(0)} m, GuardWalkDistance)`, run: async () => {
+      const stop = this.walkStop(settings);
+      let gaveUp = false;
+      const r = await this.api.walkTo(mapCoordsText(post), { within: 1, z: post.z, timeoutMs: VtMacro.LINE_WALK_MS, flee: true, giveUp: () => { const why = stop(); gaveUp ||= why !== null; return why; } });
+      post.at = this.now();
+      if (r.ok || VtMacro.WALK_TAKEN.test(r.message)) this.guardPost = null;
+      else if (!gaveUp && ++post.tries >= VtMacro.GUARD_BACK_TRIES) {
+        this.guardPost = null;
+        return { ok: false, message: `${r.message.split('\n')[0]}: ${post.tries} tries did not get back, so it guards here now` };
+      }
+      return r;
+    } };
+  }
+
   /** The routine holds a position (or stands for a server switch): no walk off after a line of fire. */
   staysPut?: () => boolean;
 
@@ -392,38 +458,46 @@ export class VtMacro {
    * line=true, as ac_walk_to line=true), LINE_WALKS times at most, and then leaves it out of play (setAside): one on the
    * floor above or below can't come to you either, and the wait for it never ended (cells 0xDA740102 / 0xDA740104,
    * BUG.routine-waits-other-floor). A monster your bolts did nothing to (boltRefused; its line is open by the client's
-   * world) gets a step aside instead (AgentApi.boltStepAside), and with no room for one, or this setting off, the bolt
+   * world) gets a step aside instead (AgentApi.boltStepAside; a walk to open floor near by when there is no room for one and
+   * `roam` allows it), and with neither, or this setting off, the bolt
    * again from here: standing under its blows is worse. TargetTracker's blacklist bounds that. "Arcanist
    * fights" stood silent 50 s with a Dread Mu-miyah 4 m off running at him behind a wall, its every pass planning nothing,
    * until Bulwark fetched it through a door; Arcanist's hand bolt was refused with no spot within 3 m (Mountain Keep,
    * 2026-10-19 15:33:04–15:34:10Z). Null when there is nothing so placed, or a line is open to it.
    */
-  private seekLineStep(settings: Record<string, string | number | boolean>, stance: Stance, seen: ReadonlyArray<{ guid: number; name: string; dist: number; dz: number; bearing: number; attackingYou?: number; castingAtYou?: unknown; comingAtYou?: string }>, range: number, aware: boolean, mayWalk: boolean): VtStep | null {
+  private seekLineStep(settings: Record<string, string | number | boolean>, stance: Stance, seen: ReadonlyArray<{ guid: number; name: string; dist: number; dz: number; bearing: number; attackingYou?: number; castingAtYou?: unknown; comingAtYou?: string }>, range: number, aware: boolean, mayWalk: boolean, guard: number, roam: BoltRoam | null): VtStep | null {
     if (this.fightsMelee(stance)) return null;
     const seeks = beyondSetting(settings, 'SeekLineOfFire');
     const onFellow = this.monstersOnFellows();
     const now = this.now();
     const refused = (g: number): boolean => this.boltRefused(g, stance);
-    const fighting = seen.filter((o) => inMonsterRange(o, range) && (!!o.attackingYou || !!o.comingAtYou || onFellow.has(o.guid) || refused(o.guid)) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true));
+    const fighting = seen.filter((o) => inMonsterRange(o, range) && (!!o.attackingYou || !!o.comingAtYou || onFellow.has(o.guid) || refused(o.guid) || (guard > 0 && !!o.castingAtYou)) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true));
     const noLine = (g: number): boolean => this.blocked.get(g)?.why === 'line' || (aware && this.lineOfFire(g) === true);
     // One with an open line is the planner's to fight: nothing to seek. One out of sight or range a while starts afresh.
-    for (const o of fighting) if (!noLine(o.guid) && !refused(o.guid) && this.lineOfFire(o.guid) !== true) this.lineSeek.delete(o.guid);
+    for (const o of fighting) if (!noLine(o.guid) && !refused(o.guid) && this.lineOfFire(o.guid) !== true) { this.lineSeek.delete(o.guid); this.guardWalked.delete(o.guid); }
     for (const [g, r] of this.lineSeek) if (r.rest <= now && now - r.seen > VtMacro.LINE_REST_MS) this.lineSeek.delete(g);
     const wants = fighting.filter((o) => noLine(o.guid) || refused(o.guid)).sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || straightDist(a) - straightDist(b));
     for (const want of wants) {
       const id = `${want.name} #${want.guid.toString(16)}`;
-      const how = want.attackingYou ? 'hitting you' : onFellow.has(want.guid) ? 'on a fellow' : want.comingAtYou ? 'running at you' : 'not on you';
+      const how = want.attackingYou ? 'hitting you' : guard > 0 && want.castingAtYou ? 'casting at you' : onFellow.has(want.guid) ? 'on a fellow' : want.comingAtYou ? 'running at you' : 'not on you';
       let rec = this.lineSeek.get(want.guid) ?? { at: -Infinity, moves: 0, said: -Infinity, since: now, seen: now, walks: 0, rest: 0, restDist: 0 };
       if (!noLine(want.guid)) {
         const label = `combat: your bolts from here do nothing to ${id} (${want.dist.toFixed(1)} m, ${how})`;
-        const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) : null;
-        if (step) {
-          this.lineSeek.set(want.guid, { ...rec, at: now, seen: now, moves: rec.moves + 1 });
-          return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => this.api.walkStepAside(step) };
+        const step = seeks && !this.staysPut?.() ? this.api.boltStepAside(want.guid, rec.moves, roam) : null;
+        // A walk to another place starts the count of steps again there; how many such walks is the api's to bound.
+        if (step && (step.place || rec.moves < VtMacro.LINE_SEEK_MOVES)) {
+          this.lineSeek.set(want.guid, { ...rec, at: now, seen: now, moves: step.place ? 0 : rec.moves + 1 });
+          return this.stepAside(label, step, settings);
         }
         return { label, run: async () => { this.api.forgetBoltMisses(want.guid); return { ok: true, message: `${!seeks ? 'SeekLineOfFire is off' : this.staysPut?.() ? 'the routine holds its position' : rec.moves ? `${rec.moves} steps aside got nowhere` : 'no room to step aside'}: trying it again from here` }; } };
       }
       if (!seeks) continue;
+      const late = now - rec.seen > VtMacro.LINE_WAIT_MS;
+      const fetch = now - rec.at < VtMacro.LINE_SEEK_EVERY_MS ? null : this.guardWalk(want, late ? now : rec.since, guard, stance, range, settings);
+      if (fetch) {
+        this.lineSeek.set(want.guid, { ...rec, at: now, seen: now });
+        return { label: `combat: no line of fire to ${id} (${want.dist.toFixed(0)} m, ${how}): walking to it by the doorways (about ${Math.round(fetch.len)} m) for one, then back here (GuardWalkDistance)`, run: fetch.run };
+      }
       if (rec.rest > now) { rec.seen = now; continue; }
       if (rec.rest) {
         // Rested: still where it was, it is still out of reach; else a fresh start.
@@ -431,7 +505,7 @@ export class VtMacro {
         rec = { ...rec, moves: 0, walks: 0, rest: 0, since: now };
       }
       // A route walked past it and back is no wait.
-      if (now - rec.seen > VtMacro.LINE_WAIT_MS) rec = { ...rec, since: now };
+      if (late) rec = { ...rec, since: now };
       rec.seen = now;
       this.lineSeek.set(want.guid, rec);
       if (now - rec.at < VtMacro.LINE_SEEK_EVERY_MS) continue;
@@ -451,14 +525,15 @@ export class VtMacro {
         } };
       }
       const where = Math.abs(want.dz) >= AgentApi.OTHER_FLOOR_M ? `it is ${Math.abs(want.dz).toFixed(0)} m ${want.dz > 0 ? 'up' : 'down'}, on another floor` : "it hasn't come round the wall";
-      if (now - rec.since >= VtMacro.LINE_WAIT_MS) {
+      // A guard that walked for a line and has none there waits no longer: it goes back.
+      if (now - rec.since >= VtMacro.LINE_WAIT_MS || this.guardPost) {
         const way = mayWalk && rec.walks < VtMacro.LINE_WALKS ? this.api.lineWalk(want.guid, VtMacro.LINE_WALK_MAX_M) : null;
         if (way) {
           this.lineSeek.set(want.guid, { ...rec, at: now, walks: rec.walks + 1 });
           return { label: `${label}: ${where}: walking to it by the doorways (about ${Math.round(way.len)} m) for one (SeekLineOfFire)`, run: () => this.walkForLine(want.guid, range, settings) };
         }
         this.lineSeek.set(want.guid, { ...rec, at: now, said: now, rest: now + VtMacro.LINE_REST_MS, restDist: straightDist(want) });
-        const no = rec.walks ? `${rec.walks} walk${rec.walks === 1 ? '' : 's'} by the doorways opened none` : mayWalk ? 'no doorway way short enough, on this floor or by stairs, leads to it' : 'the routine is not to walk after it (navigation off, a position held, or no doorways here)';
+        const no = this.guardPost ? 'the walk by the doorways opened none' : rec.walks ? `${rec.walks} walk${rec.walks === 1 ? '' : 's'} by the doorways opened none` : mayWalk ? 'no doorway way short enough, on this floor or by stairs, leads to it' : 'the routine is not to walk after it (navigation off, a position held, or no doorways here)';
         return { label, note: true, run: async () => ({ ok: true, message: `${where}, and ${no}: left alone (loot, other monsters and the route go on) until a line opens to it (SeekLineOfFire)` }) };
       }
       this.lineSeek.set(want.guid, { ...rec, at: now });
@@ -477,15 +552,48 @@ export class VtMacro {
    * monsters close by, or two ended where they were made, so a step away comes before the next bolt, though there are others to fight. With no room for one
    * (or the setting off, or a held position) the count starts again and the fight goes on from here.
    */
-  private deadSpotStep(settings: Record<string, string | number | boolean>, stance: Stance, monsters: readonly CombatMonster[]): VtStep | null {
+  private deadSpotStep(settings: Record<string, string | number | boolean>, stance: Stance, monsters: readonly CombatMonster[], roam: BoltRoam | null): VtStep | null {
     if (stance === 'missile' || this.fightsMelee(stance) || !beyondSetting(settings, 'SeekLineOfFire') || this.staysPut?.()) return null;
     const dead = this.api.boltSpotDead();
     if (!dead || !monsters.length) return null;
     const from = monsters.reduce((a, b) => (b.dist < a.dist ? b : a)).guid;
-    const step = this.api.boltStepAside(from);
+    const step = this.api.boltStepAside(from, 0, roam);
     const label = dead.born ? `combat: ${dead.n} bolts from here ended where they began` : `combat: the last ${dead.n} bolts from here did nothing to ${dead.targets} monsters`;
     if (!step) { this.api.forgetBoltSpot(); return null; }
-    return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { this.api.forgetBoltSpot(); return this.api.walkStepAside(step); } };
+    return this.stepAside(label, step, settings, () => this.api.forgetBoltSpot());
+  }
+
+  /**
+   * The step out of a spot whose bolts do nothing (AgentApi.boltStepAside). With no room for one it is a walk to open floor
+   * near by, given up as walkForLine is for what the routine puts first; not for another monster on you (they come with
+   * you), nor for a vital already under its mark when it set off.
+   */
+  private stepAside(label: string, step: BoltStep, settings: Record<string, string | number | boolean>, before?: () => void): VtStep {
+    if (!step.place) return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { before?.(); return this.api.walkStepAside(step); } };
+    return { label: `${label}, and there is no room to step aside: ${boltPlaceText(step)} (SeekLineOfFire)`, run: () => {
+      before?.();
+      return this.api.walkStepAside(step, this.walkStop(settings));
+    } };
+  }
+  /** What ends a walk to a place: your hand, a vital newly under its mark, a leader past the leash. */
+  private walkStop(settings: Record<string, string | number | boolean>): () => string | null {
+    const was = this.belowMark(settings);
+    let looked = this.now();
+    return () => {
+      if (this.held?.()) return 'you took over';
+      if (this.now() - looked < 500) return null;
+      looked = this.now();
+      return (was ? null : this.belowMark(settings)) ?? (this.followLeash?.() ? 'the one you follow is past the leash' : null);
+    };
+  }
+  /** A Follow route's leash for a walk to another place: whom to stay near, and how near (m). */
+  stayNear?: () => BoltRoam;
+  /**
+   * Whether a dead spot with no step aside may be left for another place: no position held; null: not. Navigation off is
+   * no reason to stay: a "stand here and fight" routine has it off, and stood 50 s under two monsters (JawnTide 0x011C01E1).
+   */
+  private roams(): BoltRoam | null {
+    return this.staysPut?.() ? null : this.stayNear?.() ?? {};
   }
 
   /**
@@ -493,13 +601,15 @@ export class VtMacro {
    * the floor below claws through it); given up for what the routine puts first: a vital under its mark, another monster
    * on you, a leader past the leash, your own hand on the controls.
    */
-  private async walkForLine(guid: number, range: number, settings: Record<string, string | number | boolean>): Promise<AgentResult> {
+  private async walkForLine(guid: number, range: number, settings: Record<string, string | number | boolean>, bound?: () => string | null): Promise<AgentResult> {
     const before = new Set(this.api.attackersOfMe().keys());
     let looked = this.now();
     const r = await this.api.walkTo(guid, {
       within: Math.max(2, Math.min(range, VtMacro.LINE_WALK_WITHIN_M)), line: true, timeoutMs: VtMacro.LINE_WALK_MS, flee: true, dropLeavesFellows: true,
       giveUp: () => {
         if (this.held?.()) return 'you took over';
+        const past = bound?.();
+        if (past) return past;
         if (this.now() - looked < 500) return null;
         looked = this.now();
         const other = [...this.api.attackersOfMe().keys()].find((g) => g !== guid && !before.has(g));
@@ -819,11 +929,12 @@ export class VtMacro {
   private noteItemBuff(res: AgentResult, spell: PlanSpell, target: 'weapon' | 'armor', weapon: ItemRef | null): boolean {
     if (!castConfirmed(res, spell.name)) return false;
     if (target === 'weapon') { if (weapon) this.itemTimers.note([weapon], spell); return true; }
-    const named = new Set(castTargetsNamed(res, spell.name).map((n) => n.toLowerCase()));
-    if (!named.size) return true;
+    const said = castTargetsNamed(res, spell.name);
+    if (!said.length) return true;
     const worn = this.wornVestments();
-    this.itemTimers.note(worn.filter((w) => named.has(w.name.toLowerCase())), spell);
-    for (const w of worn) if (!named.has(w.name.toLowerCase())) this.armorSkip.add(w.guid);
+    const named = new Set(said.flatMap((n) => itemsNamed(n, worn)));
+    this.itemTimers.note([...named], spell);
+    for (const w of worn) if (!named.has(w)) this.armorSkip.add(w.guid);
     return true;
   }
 
@@ -851,16 +962,16 @@ export class VtMacro {
     let worn: ItemRef[] | null = null;
     const wornNamed = (n: string): ItemRef[] => {
       worn ??= this.api.inventory().filter((i) => i.where === 'equipped').map((i) => ({ guid: i.guid, name: i.name }));
-      return worn.filter((w) => w.name.toLowerCase() === n.toLowerCase());
+      return itemsNamed(n, worn);
     };
     for (const e of this.api.eventsSince(this.gearMark)) {
       this.gearMark = Math.max(this.gearMark, e.seq);
       if (e.type !== 'chat') continue;
-      const line = e.text.replace(/^\([a-z]+\) /i, '').trim();
+      const line = plainCastLine(e.text.replace(/^\([a-z]+\) /i, '').trim());
       const ago = Math.max(0, now - e.t);
       const gone = /^The spell (.+?) on (.+?) has expired\.?$/i.exec(line);
       if (gone) { const sp = byName.get(gone[1].toLowerCase()); if (sp) this.itemTimers.dropSpell(gone[2], sp.id); continue; }
-      const cast = /^You (?:quick)?cast (?:(?:delayed|extended|enchained|maximized|empowered) )*(.+?) on (.+?)(?:, (refreshing|surpassing|but it is surpassed by) (.+?))?\.?$/i.exec(line);
+      const cast = /^You cast (.+?) on (.+?)(?:, (refreshing|surpassing|but it is surpassed by) (.+?))?\.?$/i.exec(line);
       if (!cast || /^yourself$/i.test(cast[2])) continue;
       const on = wornNamed(cast[2]);
       if (!on.length) continue;
@@ -1742,7 +1853,7 @@ export class VtMacro {
     if (ctx.combat && petMonsters.length) { const pet = this.petStep(p, settings, combatBase(), petMonsters); if (pet) return pet; }
 
     // 7a. Beyond VTank (SeekLineOfFire): bolts from this very spot do nothing to any of the monsters round you.
-    if (hasTarget) { const off = this.deadSpotStep(settings, stance, monsters); if (off) return off; }
+    if (hasTarget) { const off = this.deadSpotStep(settings, stance, monsters, this.roams()); if (off) return off; }
 
     if (hasTarget) {
       const loading = this.monstersLoading;
@@ -1895,14 +2006,20 @@ export class VtMacro {
     // 7b. Beyond VTank (SeekLineOfFire): a caster with no line of fire to a monster on you, coming at you or on a fellow
     // steps to where it has one, or says why it can't. VTank leaves a blocked monster for the pass and stands.
     if (ctx.combat) {
-      const mayWalk = me.indoors && opt(settings, 'EnableNav') === true && p.modules.navigation && !this.staysPut?.();
-      const seek = this.seekLineStep(settings, stance, seen, range, aware, mayWalk);
+      const navigates = opt(settings, 'EnableNav') === true && p.modules.navigation;
+      const mayWalk = me.indoors && navigates && !this.staysPut?.();
+      const guard = me.indoors && !navigates ? Math.min(VtMacro.LINE_WALK_MAX_M, beyondSetting(settings, 'GuardWalkDistance')) : 0;
+      const seek = this.seekLineStep(settings, stance, seen, range, aware, mayWalk, guard, this.roams());
       if (seek) return seek;
     }
 
     // 8. Nothing to fight: crafting (AutoCraftItems, in peace mode), SpellCompMin-Idle pea splitting and
     // the idle buff top-off (IdleBuffTopoff: VTank's BuffSelfIdle, after Attack).
     if (monsters.some((m) => !this.setAside(m.guid))) return null;
+    // 7c. Beyond VTank (GuardWalkDistance): back to the place it left for a line. With navigation on, the route says where.
+    if (opt(settings, 'EnableNav') === true && p.modules.navigation) this.leavePost();
+    const back = ctx.idle ? this.guardBackStep(settings, me.pos) : null;
+    if (back) return back;
     const craft = this.craftStep(p, settings, stance, ctx.idle);
     if (craft) return craft;
     if (!ctx.idle) return null;
@@ -2213,7 +2330,7 @@ export class VtMacro {
     if (!res.ok && !lines.length && !res.serverSilent) return;
     // A bolt that went out and did nothing the server told of (its words and mana are the only lines), or a target the
     // server can't find: an attempt with no result, VTank's miss, though something was said.
-    if (res.boltNoHit || (!res.ok && lines.some((l) => /TargetNotAcquired/.test(l)))) {
+    if (res.boltNoHit || (!res.ok && lines.some((l) => TARGET_MISSING.test(l)))) {
       this.targets.answered(guid);
       const n = this.targets.miss(guid, name, ts, res.boltDead === true);
       if (n) this.notices.push(n);

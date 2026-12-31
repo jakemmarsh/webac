@@ -223,6 +223,64 @@ describe('ac_sell all=true', () => {
     expect(one.message).toMatch(/\n\s+Iron Sword #80003001: Tailor does not buy its kind \(item type 0x1\); 1 vendor in range not opened yet \(max_vendors=1\): what it buys is unknown/);
   });
 
+  describe('BUG.agent-sell-pay-late: the goods leave first, the coins and CoinValue last (ACE Player_Commerce.HandleActionSellItem)', () => {
+    /** Each sale's money comes `ms` after its goods have gone; null: never. */
+    const paysAfter = (ms: number | null): void => {
+      const h = host as unknown as { vendorSellMany: (gs: number[]) => number[] };
+      const late = <A extends unknown[], R>(f: (...a: A) => R) => (...a: A): R => {
+        const was = host.me.pyreals!;
+        const r = f(...a);
+        const pay = host.me.pyreals! - was;
+        host.me.pyreals = was;
+        if (ms !== null) setTimeout(() => { host.me.pyreals! += pay; }, ms);
+        return r;
+      };
+      h.vendorSellMany = late(h.vendorSellMany);
+      host.vendorSell = late(host.vendorSell);
+    };
+
+    it('each vendor\'s line has its own money, 1 s late', async () => {
+      paysAfter(1000);
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.message).toMatch(/^sell-all: sold 4 items at 2 vendors for 600 pyreals \(purse now 1,100\)/);
+      expect(r.message).toMatch(/Blacksmith #7a7b4001: sold 2 for 500 pyreals/);
+      expect(r.message).toMatch(/Tailor #7a7b4002: sold 2 for 100 pyreals/);
+    });
+
+    it('a sale whose money never shows is not said to have paid 0', async () => {
+      paysAfter(null);
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.ok).toBe(true);
+      expect(r.message).not.toMatch(/for 0 pyreals/);
+      expect(r.message).toMatch(/Blacksmith #7a7b4001: sold 2 \(its pay has not reached your purse yet\)/);
+    });
+
+    it('one item and a list say it too, and money already there costs no wait', async () => {
+      openShop(shops[0]);
+      const took = async (p: Promise<AgentResult>): Promise<{ r: AgentResult; ms: number }> => { const t = host.t; const r = (await settle(api, host, p, 20_000))!; return { r, ms: host.t - t }; };
+      const prompt = await took(api.sell(SWORD));
+      expect(prompt.r.message).toMatch(/^sold Iron Sword for 300 pyreals/);
+      expect(prompt.ms).toBeLessThan(900);
+      paysAfter(1000);
+      const late = await took(api.sell(HELM));
+      expect(late.r.message).toMatch(/^sold Iron Helm for 200 pyreals/);
+      host.inv = loot();
+      const list = await took(api.sellListAt([SWORD, HELM], null));
+      expect(list.r.message).toMatch(/sold 2 of 2 \(2 in one sale for 500 pyreals\)/);
+    });
+
+    it('one item whose money never comes: sold, said so, in 3.5 s at most', async () => {
+      openShop(shops[0]);
+      paysAfter(null);
+      const t = host.t;
+      const never = { r: (await settle(api, host, api.sell(SWORD), 20_000))!, ms: 0 };
+      never.ms = host.t - t;
+      expect(never.r).toMatchObject({ ok: true });
+      expect(never.r.message).toMatch(/^sold Iron Sword \(its pay has not reached your purse yet\)/);
+      expect(never.ms).toBeLessThan(3500);
+    });
+  });
+
   it('keep= keeps more by name; match= offers only those', async () => {
     host.inv = [...host.inv, { guid: SPARE_BOW, name: 'Shortbow', where: 'main pack', itemType: 0x100, ammoType: 1, value: 150 } as AgentItem];
     shops[0].types |= 0x100;

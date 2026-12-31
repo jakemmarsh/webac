@@ -4441,7 +4441,11 @@ export function parseApproachVendor(payload: Uint8Array): ApproachVendorData | n
           itemType,
           value,
           burden,
-          stackSize: signedStack < 0 ? -1 : (stackSize || vendorStackSize),
+          // ItemProfile.amount alone (VendorItemsUI::UpdateItemsList @ 004c1ea0 reads iid + amount), never the
+          // desc's _stackSize: the GDL family and the AC1999 server count a player-sold stack in the amount and
+          // leave its STACK_SIZE_INT as it was sold (CVendor::MergeWithExistingInventory / ResellItemToPlayer),
+          // so the two differ (BUG.vendor-stock-desc-stack).
+          stackSize: signedStack < 0 ? -1 : signedStack,
           // RECON.vendor-price-formulas — the desc's OWN _stackSize (0 when
           // the header omits it): VendorSellPrice divides _value by it, never
           // by the profile amount above (-1 = unlimited stock).

@@ -427,6 +427,111 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine and the targets its ca
       expect(log()).toMatch(/walking to it by the doorways .*health under Recharge-Norm-HitP/);
     });
 
+    describe('GuardWalkDistance: a guard in place (navigation off) fetches its line to what is hitting it, and goes back', () => {
+      const WAY = 40;
+      const guard = (o: Record<string, string | number | boolean> = {}): RoutineProfile => vt({ EnableNav: false, GuardWalkDistance: WAY, ...o });
+      const hits = (): (() => void) => { let n = 0; return () => { if (host.objs.has(PRIEST) && n++ % 10 === 0) api.pushChat('Tumerok Priest scorches you for 3 points with Flame Bolt II.', 0x15); }; };
+      beforeEach(() => {
+        // Behind a dividing wall on this floor, 6 m off: round it by a doorway at x 90, and the same way home.
+        Object.assign(host.objs.get(PRIEST)!, { y: 26, z: 94 });
+        seesIt = () => host.me.y > 23;
+        host.route = (_a, _b, _c, to) => (to.y > 23 ? [{ x: 90, y: 20, z: 94 }, { x: 90, y: 26, z: 94 }, to] : [{ x: 90, y: 20, z: 94 }, to]);
+      });
+
+      it('after 10 s of hits and no line it walks there, fights, and stands where it stood once it is dead', async () => {
+        api.routine.start(guard());
+        const each = hits();
+        await step(9000, each);
+        expect(host.me.x).toBeCloseTo(80, 1);
+        await step(16_000, each);
+        expect(log()).toMatch(/walking to it by the doorways \(about \d+ m\) for one, then back here \(GuardWalkDistance\)/);
+        expect(host.me.x, log()).toBeGreaterThan(83);
+        expect(shots.length, log()).toBeGreaterThan(0);
+        host.objs.delete(PRIEST);
+        await step(25_000);
+        expect(log()).toMatch(/back to the place it guards/);
+        expect(Math.hypot(host.me.x - 80, host.me.y - 20), log()).toBeLessThan(1.6);
+        const lines = log().match(/back to the place it guards/g)!.length;
+        await step(20_000);
+        expect(log().match(/back to the place it guards/g)).toHaveLength(lines);
+      });
+
+      // The report's own case: chasing, stuck against the wall, no hit and no spell landed (0x011C01FC, seen live 2026-12-31).
+      it('one only running at you, stuck behind the wall, is fetched too', async () => {
+        api.routine.start(guard());
+        await step(25_000);
+        expect(log()).toMatch(/running at you\): walking to it by the doorways .*then back here \(GuardWalkDistance\)/);
+        expect(shots.length, log()).toBeGreaterThan(0);
+      });
+
+      it('your own walk while it is away: the place it left is forgotten', async () => {
+        api.routine.start(guard());
+        await step(25_000, hits());
+        expect(host.me.x).toBeGreaterThan(83);
+        host.objs.delete(PRIEST);
+        const surface = api.surface() as unknown as { stopMoving(): unknown };
+        surface.stopMoving();
+        await step(20_000);
+        expect(log()).not.toMatch(/back to the place it guards/);
+      });
+
+      it('no line from there either: back, once more a minute later, then no more', async () => {
+        seesIt = () => false;
+        api.routine.start(guard());
+        await step(65_000, hits());
+        expect(log().match(/then back here/g), log()).toHaveLength(1);
+        expect(log()).toMatch(/back to the place it guards/);
+        expect(host.me.x, log()).toBeLessThan(82);
+        // Two such walks, then it stays where it guards however long the hits go on.
+        await step(300_000, hits());
+        expect(log().match(/then back here/g), log()).toHaveLength(2);
+        expect(host.me.x, log()).toBeLessThan(82);
+      });
+
+      for (const [why, o, hurt] of [
+        ['the setting is 0', { GuardWalkDistance: 0 }, true], ['the way is longer than it says', { GuardWalkDistance: 12 }, true],
+        ['SeekLineOfFire is off', { SeekLineOfFire: false }, true], ['it is not after you', {}, false],
+      ] as const) {
+        it(`stays put: ${why}`, async () => {
+          if (!hurt) vi.spyOn(api, 'comingAt').mockReturnValue([]);
+          api.routine.start(guard(o));
+          await step(40_000, hurt ? hits() : undefined);
+          expect(log()).not.toMatch(/walking to it/);
+          expect(host.me.x).toBeCloseTo(80, 1);
+        });
+      }
+
+      it('stays put with a bow, a sword, a held position or health under the heal mark', async () => {
+        const bar = async (set: () => void): Promise<void> => {
+          api.routine.stop();
+          host.me = { ...host.me, x: 80, y: 20, z: 94 };
+          set();
+          await step(30_000, hits());
+          expect(log()).not.toMatch(/walking to it/);
+          expect(host.me.x).toBeCloseTo(80, 1);
+        };
+        await bar(() => { host.me.combatMode = 'missile'; api.routine.start(guard()); });
+        await bar(() => { host.me.combatMode = 'melee'; api.routine.start(guard()); });
+        await bar(() => { host.me.combatMode = 'magic'; host.me.health.current = 60; api.routine.start(guard()); });
+        await bar(() => {
+          host.me.health.current = 200;
+          api.routine.start(guard());
+          (api.routine as unknown as { hold: unknown }).hold = { x: api.self()!.pos.x, y: api.self()!.pos.y, meters: 30 };
+        });
+      });
+
+      it('another monster it can bolt comes first', async () => {
+        monster(GLAD, 'Tumerok Gladiator', 0, -2.8, 'hit');
+        const line = host.lineOfFire!;
+        host.lineOfFire = (g) => (g === GLAD ? { dist: 2.8, blockedAt: null } : line(g));
+        host.objs.get(GLAD)!.cell = CELL;
+        api.routine.start(guard());
+        await step(30_000, hits());
+        expect(at(GLAD).length).toBeGreaterThan(3);
+        expect(log()).not.toMatch(/walking to it/);
+      });
+    });
+
     it('one behind a wall that is after nobody holds up no loot; one coming at you does', async () => {
       host.objs.get(PRIEST)!.seeks = undefined;
       api.routine.start(vt());

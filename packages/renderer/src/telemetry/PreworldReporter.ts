@@ -27,6 +27,7 @@
  * load and rides on the WebSocket URL, so the bridge's session_open /
  * session_close carry the same id.
  */
+import { WindowCap } from './WindowCap.js';
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES, type ConnectionEvent } from '@ac/network';
 import { isAddressLimitReason, isProxyRefusalReason, PASSWORD_MISMATCH_BOOT_REASON } from '../session/AccountBoot.js';
 import { CharacterError, CharacterGenerationVerificationResponse, characterCreateErrorToken } from '@ac/shared';
@@ -604,7 +605,7 @@ export interface LoginRefusalSink {
   accepted(): AfterRefusal | null;
 }
 
-/** A page sends at most this many events (the bridge also caps each address). */
+/** A page sends at most this many events in any six hours (WindowCap; the bridge also caps each address). */
 export const MAX_PREWORLD_EVENTS = 40;
 /** Handovers have their own budget: a tab left open for days meets a deploy every hour or two. */
 export const MAX_HANDOVER_EVENTS = 60;
@@ -722,7 +723,7 @@ export class PreworldReporter {
   private readonly now: () => number;
   private readonly outbox: TelemetryOutbox;
   private readonly startedAt: number;
-  private sent = 0;
+  private readonly cap = new WindowCap(MAX_PREWORLD_EVENTS);
   private loginAt: number | null = null;
   private enterAt: number | null = null;
   private charListSeen = false;
@@ -755,7 +756,7 @@ export class PreworldReporter {
   private readonly streams = new Map<string, BootStreamReport>();
   /** OBS.boot-stall-open-step — sets still opening: their step, when their boot began, pointer attempts. */
   private readonly streamsOpen = new Map<string, { step: BootStreamStep; since: number; tries: number }>();
-  private handoversSent = 0;
+  private readonly handoverCap = new WindowCap(MAX_HANDOVER_EVENTS);
   /** OBS.login-refusal-identity — this connect attempt's account tag, the attempt it belongs to, and this page's tab id. */
   private acct: string | null = null;
   private attemptSerial = 0;
@@ -1482,9 +1483,9 @@ export class PreworldReporter {
       try { this.opts.loginRefusals?.refused(); } catch { /* reporting must never throw */ }
     }
     if (!this.opts.endpoint) return;
-    if (outcome === 'handover' ? this.handoversSent >= MAX_HANDOVER_EVENTS : this.sent >= MAX_PREWORLD_EVENTS) return;
-    const { screen, step } = this.sample();
     const at = this.now();
+    if (!(outcome === 'handover' ? this.handoverCap : this.cap).take(at)) return;
+    const { screen, step } = this.sample();
     let era = 'unknown';
     let server: string | null = null;
     try { era = this.opts.era(); } catch { /* unknown */ }
@@ -1543,8 +1544,6 @@ export class PreworldReporter {
         refusals: f.afterRefusal.refusals,
       } } : {}),
     };
-    if (outcome === 'handover') this.handoversSent++;
-    else this.sent++;
     this.source = null;
     this.outbox.post(this.opts.endpoint, JSON.stringify(body));
   }

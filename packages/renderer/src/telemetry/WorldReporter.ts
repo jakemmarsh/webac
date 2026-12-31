@@ -34,6 +34,8 @@
  * and never leaves the page; no key identity, typed text, name or chat is
  * ever an input to this module.
  */
+import { WindowCap } from './WindowCap.js';
+import { PageLoad, LagWatch, LAG_EPISODES_MAX, type LagReport, type PageCostMeter, type PageLoadMark, type WindowLoad } from './PageLoad.js';
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { BOOT_REASON_TOKENS, type BootReasonToken } from './PreworldReporter.js';
@@ -194,8 +196,11 @@ export const MAX_CONTEXT_LOSSES = 8;
  * (the page's total, across its world sessions; hidden time never counts and never catches up).
  */
 export const RESOURCE_BEAT_VISIBLE_MS = 15 * 60_000;
-/** A page sends at most this many resource beats (16 h of visible play), a budget apart from MAX_WORLD_EVENTS. */
-export const MAX_RESOURCE_BEATS = 64;
+/**
+ * A page sends at most this many resource beats in any hour, a budget apart from MAX_WORLD_EVENTS: the four quarter-hour
+ * ones and a session's eight losses fit. A rate, not a count for good: 64 a page ended them at 16 h (TELEM.long-page-caps).
+ */
+export const RESOURCE_BEATS_PER_HOUR = 16;
 /**
  * Why a beat went out: the visible-time interval, a WebGL loss of the game canvas (sampled at the loss), or
  * `hidden`: the same interval of time the page spent hidden in the world WITH ITS TICK RUNNING (a tab an
@@ -228,7 +233,7 @@ export const MAX_VIEW_RENDERS = 1_000_000_000;
 export const MAX_TEXT_CANVASES = 10_000_000;
 export const MAX_TEXT_CANVASES_TOTAL = 1_000_000_000;
 
-export interface ResourceBeatEvent {
+export interface ResourceBeatEvent extends WindowLoad {
   outcome: 'resource_beat';
   era: string;
   server: string | null;
@@ -321,9 +326,28 @@ export interface ResourceBeatEvent {
   hidden: boolean;
 }
 
+/**
+ * TELEM.page-behind — the page fell behind the server's messages (`step` = behind / worse), and how it ended (caught_up /
+ * left). `win*` say what the main thread did since the report before it (behind: over the 30-60 s before); PageLoad.ts.
+ */
+export interface PageLagEvent extends LagReport {
+  outcome: 'page_lag';
+  era: string;
+  server: string | null;
+  trace: string;
+  build: string;
+  pageMs: number;
+  sessionMs: number;
+  serverObjects: number | null;
+  heapMb: number | null;
+  landblock: string | null;
+  screen: WorldScreen;
+  hidden: boolean;
+}
+
 /** The first-minute window. */
 export const FIRST_MINUTE_MS = 60_000;
-/** A page sends at most this many world events (relogs, resumes). */
+/** A page sends at most this many first_minute / world_left events (relogs, resumes) in any six hours (WindowCap). */
 export const MAX_WORLD_EVENTS = 20;
 /**
  * The frame-time histogram: 1 ms bins 0..HIST_MAX_MS-1, the last bin holds everything longer.
@@ -673,7 +697,7 @@ export interface WorldLeftEvent {
   net?: WorldNetDiagnostics;
 }
 
-export type WorldEvent = FirstMinuteEvent | WorldLeftEvent | ResourceBeatEvent;
+export type WorldEvent = FirstMinuteEvent | WorldLeftEvent | ResourceBeatEvent | PageLagEvent;
 
 /** What main.ts supplies; each is read only when an event is built or once a second. */
 export interface WorldReporterSources {
@@ -754,6 +778,8 @@ export interface WorldReporterSources {
   viewRenders?: () => number;
   /** How far behind the server's messages the page ran, worst of the last 30-60 s (NetWorkerClient pageLagMaxMs). Read at a beat only. */
   pageLagMs?: () => number | null;
+  /** TELEM.page-behind — how old the last worker message the page handled is now (NetDiagnostics.snapAgeMs); read once a second. */
+  behindMs?: () => number | null;
 }
 
 /**
@@ -785,7 +811,7 @@ export function pageResourceSources(
 }
 
 /** A HandlerMeter as the reporter reads it (MainThreadCost). */
-export interface HandlerCostMeter {
+export interface HandlerCostMeter extends PageCostMeter {
   readonly totalMs: number;
   readonly longestMs: number;
   readonly longestOp: string | null;
@@ -991,7 +1017,7 @@ export class WorldReporter {
   private readonly now: () => number;
   private readonly outbox: TelemetryOutbox;
   private src: WorldReporterSources = {};
-  private sent = 0;
+  private readonly cap = new WindowCap(MAX_WORLD_EVENTS);
   private gpu: GpuClass = 'unknown';
 
   // ── The current world session (null enterAt = not in the world) ──
@@ -1114,6 +1140,12 @@ export class WorldReporter {
   private sinceBeatVisibleMs = 0;
   private sinceBeatHiddenMs = 0;
   private beats = 0;
+  private readonly beatCap = new WindowCap(RESOURCE_BEATS_PER_HOUR, 3600_000);
+  /** TELEM.page-behind — the main thread's running totals, where the last beat left them, and the session's lag watch. */
+  private readonly load = new PageLoad();
+  private beatMark: PageLoadMark = this.load.mark(0);
+  private readonly lagCap = new WindowCap(LAG_EPISODES_MAX);
+  private lag: LagWatch | null = null;
 
   constructor(private readonly opts: WorldReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -1131,6 +1163,7 @@ export class WorldReporter {
   /** The server-message and streamed-DAT handler meters (MainThreadCost); reset at each world entry. */
   setHandlerMeters(net: HandlerCostMeter, stream: HandlerCostMeter): void {
     this.meters = { net, stream };
+    this.load.setMeters(net, stream);
   }
 
   /** The renderer's GPU class (classifyGpu of the unmasked string, read once at renderer init). */
@@ -1235,6 +1268,7 @@ export class WorldReporter {
     this.freezes = 0;
     this.frozenMs = 0;
     this.lastBeatAt = at;
+    this.lag = null;
     this.minuteSent = false;
     this.errorsAtEnter = safe(this.src.errors, 0);
     this.contextLost = false;
@@ -1437,6 +1471,9 @@ export class WorldReporter {
     };
   }
 
+  /** frameStep ended, drawn or not: its ms, whole and per phase (FRAME_PHASES order). Every frame, so counters only. */
+  step(drawn: boolean, ms: number, phaseMs: ArrayLike<number>): void { this.load.step(drawn, ms, phaseMs); }
+
   /** A press on the world canvas (select / use / mouse-look). */
   worldClick(): void {
     if (this.enterAt !== null && !this.minuteSent && this.firstClickAt === null) this.firstClickAt = this.now();
@@ -1615,6 +1652,11 @@ export class WorldReporter {
     }
     this.sampleForLoss(at);
     this.pollModal(at);
+    // TELEM.page-behind — from the first minute's end: the login's own burst is first_minute's to tell.
+    if (this.minuteSent) {
+      this.lag ??= new LagWatch(this.load, at, this.lagCap, (r) => this.sendLag(r));
+      this.lag.look(at, safe(this.src.behindMs, null));
+    }
     if (!this.minuteSent && this.cpuSamples < CPU_PROBE_SAMPLES && at >= this.cpuNextAt) {
       this.cpuSamples++;
       this.cpuNextAt = at + CPU_PROBE_EVERY_MS;
@@ -1686,6 +1728,8 @@ export class WorldReporter {
     const at = this.now();
     this.settleLossC2d(at, true);
     this.lastLeftAt = at;
+    this.lag?.left(at);
+    this.lag = null;
     const detail = exit === 'disconnected' ? dropFields(drop) : {};
     if (!this.minuteSent) {
       this.sendFirstMinute(exit, at, detail);
@@ -1825,7 +1869,7 @@ export class WorldReporter {
    * RESOURCE_BEAT_VISIBLE_MS of visible time and at a game-canvas WebGL loss, never per frame.
    */
   private sendResourceBeat(why: ResourceBeatWhy, at: number): void {
-    if (this.enterAt === null || !this.opts.endpoint || this.beats >= MAX_RESOURCE_BEATS) return;
+    if (this.enterAt === null || !this.opts.endpoint || !this.beatCap.take(at)) return;
     this.beats++;
     const rs = safe(this.src.rendererState, null);
     const fx = safe(this.src.fxState, null);
@@ -1876,6 +1920,27 @@ export class WorldReporter {
       fxMostOn: count(fxHeld?.most, 1_000_000),
       fxMostOnAt: canvasOwnerLabel(fxHeld?.mostAt),
       contextLossCount: this.contextLossCount,
+      landblock: landblockHex(safe(this.src.landblock, null)),
+      screen: (WORLD_SCREENS as readonly string[]).includes(screen) ? screen : 'world',
+      hidden: safe(this.src.hidden, false) === true,
+      // Since the previous beat, wherever the page was.
+      ...this.load.since(this.beatMark, at),
+    };
+    this.beatMark = this.load.mark(at);
+    this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
+  }
+
+  /** TELEM.page-behind — LagWatch's reports, under its own cap. */
+  private sendLag(r: LagReport): void {
+    if (this.enterAt === null || !this.opts.endpoint) return;
+    const at = this.now();
+    const screen = safe(this.src.screen, 'world' as WorldScreen);
+    const ev: PageLagEvent = {
+      outcome: 'page_lag', ...this.ids(), ...r,
+      pageMs: count(at, SESSION_CAP_MS) ?? 0,
+      sessionMs: count(at - this.enterAt, SESSION_CAP_MS) ?? 0,
+      serverObjects: count(safe(this.src.serverObjects, null), 1_000_000),
+      heapMb: count(safe(this.src.heapMb, null), 1_000_000),
       landblock: landblockHex(safe(this.src.landblock, null)),
       screen: (WORLD_SCREENS as readonly string[]).includes(screen) ? screen : 'world',
       hidden: safe(this.src.hidden, false) === true,
@@ -1994,8 +2059,7 @@ export class WorldReporter {
   }
 
   private post(ev: WorldEvent): void {
-    if (!this.opts.endpoint || this.sent >= MAX_WORLD_EVENTS) return;
-    this.sent++;
+    if (!this.opts.endpoint || !this.cap.take(this.now())) return;
     this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
   }
 }

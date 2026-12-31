@@ -792,6 +792,18 @@ describe('AgentApi', () => {
     const r2 = await p2;
     expect(r2.ok).toBe(false);
     expect(host.sent.filter((x) => x === `use ${b.door.guid.toString(16)}`)).toHaveLength(1);
+
+    // Nor one whose lock only sounds (the GDL family's and AC1999's Door.cpp send no words; BUG.gdl-locked-sound-only).
+    host = new FakeHost();
+    api = new AgentApi(host);
+    const c = academyBox();
+    host.me.x = 74; host.me.y = 40;
+    const use3 = host.use;
+    host.use = (g: number) => { if (g === c.door.guid) api.pushObjectSound(g, 0x94); return use3(g); };
+    const p3 = api.walkTo('Society Greeter', { within: 1.5, timeoutMs: 120_000 });
+    run(api, host, 120_000);
+    expect((await p3).ok).toBe(false);
+    expect(host.sent.filter((x) => x === `use ${c.door.guid.toString(16)}`)).toHaveLength(1);
   });
 
   it('a fixture reaches as far as its part-array radius, a creature as far as its body; radius-less things reach 0', () => {

@@ -179,6 +179,59 @@ function stubRenderer(H: GameUIFixture, calls: Call[]): any {
   };
 }
 
+/**
+ * webac#46 (Seedsow, GDL): Creature and Life buffs lit the Harmful icon and left the Beneficial one dark. The GDL family sends
+ * a buff without the stat-mod type's Beneficial bit (Strength Self I = 0x9001); retail counts each side from its own spell
+ * table (CEnchantmentRegistry::UpdateSpellTotals @ 00593c40).
+ */
+describe('which side a spell is on comes from the spell table, not the wire', () => {
+  let H: GameUIFixture;
+  const ench = (spellId: number, isBeneficial: boolean, extra: Record<string, unknown> = {}) => H.ui.addEnchantment({
+    spellId, layer: 1, name: `s${spellId}`, iconId: 0, isBeneficial, isVitae: false, isCooldown: false, duration: 1800, startTime: 0, casterGuid: 0, ...extra });
+  const lit = () => [H.ui.indicatorActive.get('effects-beneficial'), H.ui.indicatorActive.get('effects-harmful')];
+  beforeAll(async () => {
+    H = await mountGameUI({ size: { innerWidth: 1600, innerHeight: 900 } });
+    H.ui.layoutRenderer = stubRenderer(H, []);
+    H.ui.renderHUD();
+    H.ui.spellTable = { spells: new Map([
+      [2, { name: 'Strength Self I', desc: '', icon: 0, bitfield: 0x400c }],
+      [3, { name: 'Weakness Other I', desc: '', icon: 0, bitfield: 0x13 }],
+    ]) };
+  }, 60_000);
+  afterEach(() => H.ui.clearEnchantments());
+  afterAll(() => H?.teardown());
+
+  it('a GDL buff (no bit on the wire) lights Beneficial alone, and the agent is told it helps', () => {
+    ench(2, false);
+    expect(lit()).toEqual([true, false]);
+    expect(H.ui.agentActiveEnchantments()[0].beneficial).toBe(true);
+    H.ui.removeEnchantment(2, 1);
+    expect(lit()).toEqual([false, false]);
+  });
+  it('a debuff lights Harmful alone, whatever the wire says', () => {
+    ench(3, false);
+    expect(lit()).toEqual([false, true]);
+    H.ui.clearEnchantments();
+    ench(3, true);
+    expect(lit()).toEqual([false, true]);
+    expect(H.ui.agentActiveEnchantments()[0].beneficial).toBe(false);
+  });
+  it('ACE\'s buff (the bit set) is unchanged; one of each lights both; vitae and a cooldown light neither', () => {
+    ench(2, true);
+    expect(lit()).toEqual([true, false]);
+    ench(3, false);
+    expect(lit()).toEqual([true, true]);
+    H.ui.clearEnchantments();
+    ench(666, false, { isVitae: true, duration: -1 });
+    ench(0x8001, false, { isCooldown: true });
+    expect(lit()).toEqual([false, false]);
+  });
+  it('a spell the table does not hold goes by the wire', () => {
+    ench(9999, true);
+    expect(lit()).toEqual([true, false]);
+  });
+});
+
 describe('GameUI — the two gmEffectsUI windows (behavioural)', () => {
   let H: GameUIFixture;
   const calls: Call[] = [];

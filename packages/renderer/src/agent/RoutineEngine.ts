@@ -316,6 +316,8 @@ export const HAND_GRACE_MS = 3_000;
 const BUFF_SET_TRIES = 3, BUFF_SET_REST_MS = 60_000;
 /** The hand commands that only move you (walk_to, follow): the routine's buffing goes on between your steps (buffWhileYouWalk). */
 const HAND_WALKS: ReadonlySet<string> = new Set(['walk_to', 'follow']);
+/** The hand commands that leave you where you stand: a guard still walks back to its place after one (GuardWalkDistance). */
+const HAND_STAYS: ReadonlySet<string> = new Set(['attack', 'cast', 'heal', 'equip', 'unequip', 'combatMode', 'drop', 'turn']);
 /** A rule whose every action found nothing to do rests this long, so the rules below it get their turn. */
 export const IDLE_REST_MS = 30_000;
 /** NPC Talk (VirindiTank): how long each use of the NPC waits for its tell, and when the step gives up. */
@@ -568,6 +570,7 @@ export class RoutineEngine {
     this.profile = { ...profile, modules: { ...profile.modules } };
     this.componentsOut.clear();
     this.vt?.lookAgain();
+    this.vt?.leavePost();
     if (this.vt) this.vt.buffPass = [];
     this.state = profile.initialState;
     this.stateSince = this.now();
@@ -797,6 +800,7 @@ export class RoutineEngine {
     if (!this.profile) return { ok: false, message: 'no routine is running' };
     if (this.paused) return { ok: true, message: 'already paused' };
     this.paused = true;
+    this.vt?.leavePost();
     this.starve.end();
     this.gen++;
     this.api.stopMoving();
@@ -828,6 +832,8 @@ export class RoutineEngine {
     if (!this.profile || this.paused) return;
     const t = this.now();
     const h = (this.hand ??= { what, until: t, pending: 0 });
+    // A command that may move you: where to stand is yours to say now (GuardWalkDistance's walk back).
+    if (!HAND_STAYS.has(what)) this.vt?.leavePost();
     this.combatIdle = { since: -1, said: false };
     this.starve.end();
     if (!this.handNoted) { this.note(`holding: you took over (${what})`); this.handNoted = true; }
@@ -1836,6 +1842,7 @@ export class RoutineEngine {
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
     vt.followLeash = () => this.followLeashNow();
+    vt.stayNear = () => this.leashStayNear();
     vt.onFallback = (f) => { if (this.profile) this.saySpellFallback(this.profile, f); };
     vt.fallbackTold = (k) => this.componentsOut.has(`less:${k}`);
     vt.onComponents = (have) => this.componentsCarried(have);
@@ -2395,6 +2402,11 @@ export class RoutineEngine {
     const n = this.nav, slack = beyondSetting(this.settings, 'FollowLeash');
     if (!n || n.done || n.route.mode !== 'follow' || !n.route.follow || !(slack > 0) || !truthySetting(this.settings.EnableNav)) return {};
     return { stayNear: { name: n.route.follow, within: Math.max(0.5, Number(this.settings.NavCloseStopRange) || 2) + slack } };
+  }
+  /** A caster at a dead spot, for api.attack: `stays` on a held position (no step at all), else `roams`, it may leave for open floor near by. */
+  private roams(): { roams?: boolean; stays?: boolean } {
+    if (this.hold || this.switchTargets) return { stays: true };
+    return beyondSetting(this.settings, 'SeekLineOfFire') ? { roams: true } : {};
   }
   /** Whether the FollowLeash note was said for the leader's current time past the leash (said once each time). */
   private leashSaid = false;
@@ -3099,7 +3111,7 @@ export class RoutineEngine {
         // (2026-10-13: a monster-within rule saw a creature the held position put out of reach, and fired twice a second).
         if (!m) return { ok: false, message: this.hold ? `no monster in reach within ${this.hold.meters} m of the held position` : 'no monster in reach', idle: true };
         const since = this.api.currentSeq();
-        const r = this.api.attack(m.guid, p.macro ? { height: vtAttackHeight(this.settings), power: this.macroAttackPower(p, m), far: true, ...this.leashStayNear() } : { far: true, ...this.leashStayNear() });
+        const r = this.api.attack(m.guid, p.macro ? { height: vtAttackHeight(this.settings), power: this.macroAttackPower(p, m), far: true, ...this.leashStayNear(), ...this.roams() } : { far: true, ...this.leashStayNear(), ...this.roams() });
         if (!r.ok) {
           // Refused (another floor, not attackable): the next one first, and in the macro no fight that holds up the loot.
           if (!r.targetGone) this.attackBarred.set(m.guid, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: r.message.split('\n')[0] });

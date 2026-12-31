@@ -31,6 +31,11 @@ export interface MtEnchantment { family: number; difficulty: number }
 /** An enchantment on the player; `timeRemaining` ≤ 0 is an item-cast one (no duration). */
 export interface MtPlayerEnchantment extends MtEnchantment { timeRemaining: number }
 
+/** A registry entry (its duration −1 for an item's spell, else seconds; start time the negated elapsed) as the tracker reads it. */
+export function mtPlayerEnchantmentOf(e: { spellCategory: number; powerLevel: number; duration: number; startTime: number }): MtPlayerEnchantment {
+  return { family: e.spellCategory, difficulty: e.powerLevel, timeRemaining: e.duration < 0 ? -1 : Math.max(0.001, e.duration + e.startTime) };
+}
+
 /** One worn item as the game knows it. */
 export interface MtWornItem {
   id: number;
@@ -220,7 +225,9 @@ export class MtManaTracker {
   reappraiseFor(line: string): number[] {
     if (line.startsWith('You say, ') || line.includes('says, "')) return [];
     const stone = line.includes('The Mana Stone gives ');
-    const low = line.includes('Your ') && (line.includes(' is low on Mana.') || line.includes(' is out of Mana.'));
+    // The GDL family's words for the two: "The X will run out of mana soon.", "The X has run out of mana."
+    const low = (line.includes('Your ') && (line.includes(' is low on Mana.') || line.includes(' is out of Mana.')))
+      || (line.includes('The ') && (line.includes(' will run out of mana soon.') || line.includes(' has run out of mana.')));
     if (!stone && !low) return [];
     return this.tracked().filter((i) => line.includes(i.name)).map((i) => i.id);
   }

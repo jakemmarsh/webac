@@ -50,8 +50,9 @@
  *
  * Transport: `POST /client-preworld` as the other in-world events; the bridge logs
  * it as `client_refusal` (services/ws-tcp-bridge/src/clientRefusal.ts).
- * Limits: MAX_REFUSAL_CODES distinct keys and MAX_REFUSAL_EVENTS events per page.
+ * Limits: MAX_REFUSAL_CODES new keys and MAX_REFUSAL_EVENTS events per page in any six hours (WindowCap).
  */
+import { WindowCap } from './WindowCap.js';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { isUseStatusNotice } from '../input/UseObject.js';
 import {
@@ -304,7 +305,8 @@ export class RefusalReporter {
   private readonly outbox: TelemetryOutbox;
   /** key → repeats not yet sent (null: nothing pending since the last send). */
   private readonly seen = new Map<string, Pending | null>();
-  private sent = 0;
+  private readonly cap = new WindowCap(MAX_REFUSAL_EVENTS);
+  private readonly newCodes = new WindowCap(MAX_REFUSAL_CODES);
   private lastFlushAt: number;
   private quietDepth = 0;
   private action: number | null = null;
@@ -446,7 +448,7 @@ export class RefusalReporter {
     const key = `${source}|${code}|${context}`;
     const at = this.now();
     if (!this.seen.has(key)) {
-      if (this.seen.size >= MAX_REFUSAL_CODES) return;
+      if (!this.newCodes.take(at)) return;
       this.seen.set(key, null);
       this.post({ source, code, text, context, sink, action, detail, count: 1, firstAt: at, lastAt: at }, true);
       return;
@@ -457,8 +459,7 @@ export class RefusalReporter {
   }
 
   private post(p: Pending, first: boolean): void {
-    if (this.sent >= MAX_REFUSAL_EVENTS) return;
-    this.sent++;
+    if (!this.cap.take(this.now())) return;
     const ev: RefusalEvent = {
       outcome: 'refusal',
       era: safe(this.opts.era, 'unknown'),

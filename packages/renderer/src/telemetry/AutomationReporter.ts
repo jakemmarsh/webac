@@ -48,6 +48,7 @@
  * the routines request, which both connection classes (ClientConnection,
  * era1999/Connection1999) relay. Splitpea's windows exist only in AC1999.
  */
+import { WindowCap } from './WindowCap.js';
 import { EXAMPLE_HUNT_PROFILE, GOARROW_REPLIES, type GoArrowReply, type RoutineProfile } from '@ac/shared';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 
@@ -119,7 +120,7 @@ export const ROUTINE_STORE_MODES = ['bridge', 'local'] as const;
 /** routines_store events a page sends at most. */
 export const MAX_STORE_EVENTS = 4;
 
-/** A page sends at most this many automation events in all. */
+/** A page sends at most this many automation events in all, in any six hours (WindowCap; the sub-caps too). */
 export const MAX_AUTOMATION_EVENTS = 30;
 /** Of which at most this many routine_started / routine_stopped / routine_error. */
 export const MAX_ROUTINE_EVENTS = 12;
@@ -253,10 +254,10 @@ const zeroGoArrow = (): Record<GoArrowReply, number> => Object.fromEntries(GOARR
 export class AutomationReporter {
   private readonly now: () => number;
   private readonly outbox: TelemetryOutbox;
-  private sent = 0;
-  private routineSent = 0;
-  private navIdleSent = 0;
-  private storeSent = 0;
+  private readonly cap = new WindowCap(MAX_AUTOMATION_EVENTS);
+  private readonly routineCap = new WindowCap(MAX_ROUTINE_EVENTS);
+  private readonly navIdleCap = new WindowCap(MAX_NAV_IDLE_EVENTS);
+  private readonly storeCap = new WindowCap(MAX_STORE_EVENTS);
 
   // ── The page: the bridge's answer ──
   private automation: boolean | null = null;
@@ -368,9 +369,9 @@ export class AutomationReporter {
       return;
     }
     if (e.type === 'nav_idle') {
-      if (!(NAV_IDLE_REASONS as readonly string[]).includes(e.reason) || this.navIdleSent >= MAX_NAV_IDLE_EVENTS) return;
+      if (!(NAV_IDLE_REASONS as readonly string[]).includes(e.reason) || this.navIdleCap.full(at)) return;
       const points = Number.isInteger(e.points) && e.points >= 0 ? Math.min(e.points, 10_000) : 0;
-      if (this.post({ outcome: 'nav_idle', ...this.ids(), kind: run.kind, driver: run.driver, reason: e.reason, indoors: e.indoors === true, points })) this.navIdleSent++;
+      if (this.post({ outcome: 'nav_idle', ...this.ids(), kind: run.kind, driver: run.driver, reason: e.reason, indoors: e.indoors === true, points })) this.navIdleCap.take(at);
       return;
     }
     if (e.type === 'error') {
@@ -463,8 +464,8 @@ export class AutomationReporter {
   /** The routines store merged another copy's changes under a save, or couldn't read the stored document (RoutineSync.onStoreEvent). */
   routinesStore(what: string, mode: string): void {
     if (!(ROUTINE_STORE_WHATS as readonly string[]).includes(what) || !(ROUTINE_STORE_MODES as readonly string[]).includes(mode)) return;
-    if (this.storeSent >= MAX_STORE_EVENTS) return;
-    if (this.post({ outcome: 'routines_store', ...this.ids(), what: what as RoutinesStoreEvent['what'], mode: mode as RoutinesStoreEvent['mode'] })) this.storeSent++;
+    if (this.storeCap.full(this.now())) return;
+    if (this.post({ outcome: 'routines_store', ...this.ids(), what: what as RoutinesStoreEvent['what'], mode: mode as RoutinesStoreEvent['mode'] })) this.storeCap.take(this.now());
   }
 
   private ids(): Ids {
@@ -472,13 +473,12 @@ export class AutomationReporter {
   }
 
   private postRoutine(ev: RoutineStartedEvent | RoutineStoppedEvent | RoutineErrorEvent): void {
-    if (this.routineSent >= MAX_ROUTINE_EVENTS) return;
-    if (this.post(ev)) this.routineSent++;
+    if (this.routineCap.full(this.now())) return;
+    if (this.post(ev)) this.routineCap.take(this.now());
   }
 
   private post(ev: AutomationEvent): boolean {
-    if (!this.opts.endpoint || this.sent >= MAX_AUTOMATION_EVENTS) return false;
-    this.sent++;
+    if (!this.opts.endpoint || !this.cap.take(this.now())) return false;
     this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
     return true;
   }

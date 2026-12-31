@@ -5,7 +5,7 @@
  * {op:'clear', id} disarms; the worker posts the id each time one fires.
  * {op:'done', id}: the page has run a repeating one (PacedBeat).
  */
-import { PacedBeat } from './pacedBeat.js';
+import { PacedBeat } from '@ac/network/PacedBeat.js';
 
 const once = new Map<number, ReturnType<typeof setTimeout>>();
 const beats = new Map<number, PacedBeat>();

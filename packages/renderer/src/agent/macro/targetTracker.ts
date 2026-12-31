@@ -41,8 +41,11 @@ export interface TrackerSettings {
   GhostDeleteHPTrackerSeconds: number;
 }
 
-/** The server's words for a cast at something that can't be its target (see above). */
-export const INVALID_TARGET = /\bis an invalid target\b|\bcannot be cast on\b/i;
+/**
+ * The server's words for a cast at something that can't be its target (see above): ACE's lines, and WeenieError 0x3FF on
+ * GDLE, ClassicDereth and the AC1999 server (SpellcastingManager.cpp CheckTargetValidity).
+ */
+export const INVALID_TARGET = /\bis an invalid target\b|\bcannot be cast on\b|\bincorrect target type\b/i;
 /** A bolt or an arrow stopped by the world (ACE and AC1999 alike). */
 export const HIT_ENVIRONMENT = /^Your missile attack hit the environment\.?$/i;
 

@@ -49,7 +49,7 @@
  *
  * Limits: one event per portal per PORTAL_RATE_MS (a player walking back and
  * forth through a dead portal reports it once a minute), at most
- * MAX_FAILED_EVENTS / MAX_USED_EVENTS per page.
+ * MAX_FAILED_EVENTS / MAX_USED_EVENTS per page in any six hours (WindowCap).
  *
  * Privacy (the pre-world reporter's rules): numbers, booleans, closed tokens.
  * No object or player name. Chat is reduced to a template (digits → '#') and
@@ -179,6 +179,7 @@
  * last WALKED_IN_WINDOW_MS, and the body's since, against each portal, by sentPathReach with the touch band. A portal
  * reached is `portal_used` with `atTeleport` and what the checks had missed.
  */
+import { WindowCap } from './WindowCap.js';
 import { wrapPi } from '../scene/AcHeading.js';
 import { StandLedger, type StoodCause } from './StandLedger.js';
 import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type HitPlace, type TrailEntry } from './BodyTrail.js';
@@ -417,7 +418,7 @@ export const MAX_USED_EVENTS = 30;
 export const PORTAL_ARRIVAL_HELD = 'portal_arrival_held' as const;
 export const PORTAL_ARRIVAL_HELD_END = 'portal_arrival_held_end' as const;
 export const ARRIVAL_HELD_MS = 16_000;
-/** Per page; an end is sent only for a start that was. */
+/** Per page in any six hours; an end is sent only for a start that was. */
 export const MAX_ARRIVAL_HELD_EVENTS = 5;
 /** `unhidden` = the server's SetState; `teleport` = another PlayerTeleport (a recall out of it); `left_world`. */
 export const ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] as const;
@@ -453,7 +454,7 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  * - `airborne`: the movement code had the body off the ground at the event (the flag the contact byte is built from);
  *   `animAirborne`: the motion interp was off the ground (LeaveGround without HitGround: in the air or sliding).
  * Privacy: distances, world cells (a place in the game world) and closed tokens only (no position, name or guid).
- * At most MAX_UNASKED_EVENTS per page (a restated arrival has its own cap: MON.unasked-move-arrival-restated below).
+ * At most MAX_UNASKED_EVENTS per page in any six hours (a restated arrival has its own cap: MON.unasked-move-arrival-restated below).
  *
  * TELEM.unasked-move-own-recall (2026-12-21) — did the player (or the game's rules) ask for it? Prod, stock ACE, end
  * of retail: three characters each got `via` `tp` 13.8-18.2 m into cell 0x01AC011F, which holds a Life Stone in the
@@ -594,6 +595,12 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  *   starts again where they do.
  *   Null does not rule a put-back out: a runner's positions go about once a second, metres apart, and a GDL-family
  *   server may put the player back to where they entered the cell (docs/monitoring.md).
+ *
+ * TELEM.unasked-move-sent-path (2026-12-31) — which way had we come? Prod, a hut (0xB59D0103): the last position sent
+ * named the room from 10.9 m away, in a room 7 m across. The distances fitted several ways in and none could be replayed.
+ * - `sent`: the last positions sent (at most 6, oldest first, those of the 5 s up to the last), each
+ *   `[ms before the placement, low 16 bits of the cell named, x, y, z]`, m (0.1) from `fromCell`'s landblock origin.
+ *   A row whose place lies outside its own room = we named the wrong cell.
  *
  * The stamps and packet fields are null for `via` `tp` / `recreate` and for a forced position that did not come in an
  * UpdatePosition (a PrivateUpdatePosition); the body fields are null when the page could not read its body.
@@ -770,7 +777,7 @@ interface SentContact {
   stanceAt: number | null;
   mtsTimes: number[]; apTimes: number[]; leadTimes: number[];
   /** TELEM.unasked-move-landing — the positions sent in the 5 s up to the last one, oldest first (two arrays in step). */
-  path: SentPoint[]; pathTimes: number[];
+  path: SentPoint[]; pathTimes: number[]; pathCells: (number | null)[];
   bodyMovedAt: number | null;
   smType: number | null; smFwd: number | null; smAt: number | null;
   castAt: number | null;
@@ -805,7 +812,7 @@ const degreesRight = (facing: number | null | undefined, h: number | null | unde
   if (typeof facing !== 'number' || typeof h !== 'number' || !Number.isFinite(facing) || !Number.isFinite(h)) return null;
   return Math.round((wrapPi(facing - h) * 180) / Math.PI) + 0;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, jump: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, resumeMts: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, jump: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, resumeMts: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], pathCells: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -813,6 +820,10 @@ export function sentDistance(a: SentPoint | null, b: SentPoint | null): number |
 }
 /** TELEM.unasked-move-landing — [x, y, z] in the cell's frame, m (0.1). */
 export type LandingPoint = [x: number, y: number, z: number];
+/** TELEM.unasked-move-sent-path — one position sent, see UNASKED_MOVE's `sent`. */
+export type SentRow = [ms: number, cell: number | null, x: number, y: number, z: number];
+/** At most this many rows of `sent`. */
+export const SENT_ROWS_MAX = 6;
 /** TELEM.unasked-move-landing — a sent position this close (m) to the placement is "we were there". */
 export const SENT_NEAR_M = 1;
 /** The latest sent position within SENT_NEAR_M of `to`: when it was sent and how far off (m); null: none. */
@@ -823,6 +834,17 @@ function lastSentNear(s: SentContact, to: SentPoint | null): { at: number; dist:
   }
   return null;
 }
+/** The last positions sent, for `sent` (oldest first); ages to `at`, places from the last named cell's landblock origin. */
+function sentRows(s: SentContact, at: number, m: (v: number) => number): SentRow[] {
+  const bx = s.cell === null ? 0 : ((s.cell >>> 24) & 0xff) * 192, by = s.cell === null ? 0 : ((s.cell >>> 16) & 0xff) * 192;
+  const out: SentRow[] = [];
+  for (let i = Math.max(0, s.path.length - SENT_ROWS_MAX); i < s.path.length; i++) {
+    const p = s.path[i], c = s.pathCells[i];
+    out.push([Math.min(86_400_000, Math.max(0, Math.round(at - s.pathTimes[i]))), c === null ? null : c & 0xffff, m(p.x - bx), m(p.y - by), m(p.z)]);
+  }
+  return out;
+}
+
 /** TELEM.unasked-move-own-recall — when the page last asked for a teleport of its own, died, or used something, since the last arrival. */
 interface BodyReading { trail: TrailEntry[]; hit: HitEntry | null; hitAt: HitPlace | null }
 interface AskedFor { recallAt: number | null; diedAt: number | null; useAt: number | null }
@@ -1237,6 +1259,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   land: LandingPoint | null;
   sentNearMs: number | null;
   sentNearDist: number | null;
+  /** TELEM.unasked-move-sent-path — see UNASKED_MOVE. */
+  sent: SentRow[];
   contactSent: boolean | null;
   contactMs: number | null;
   apMs: number | null;
@@ -1462,10 +1486,10 @@ export class PortalUseReporter {
   private readonly now: () => number;
   private readonly outbox: TelemetryOutbox;
   private watch: Watch | null = null;
-  private failedSent = 0;
-  private usedSent = 0;
-  private unaskedSent = 0;
-  private restatedSent = 0;
+  private readonly failedCap = new WindowCap(MAX_FAILED_EVENTS);
+  private readonly usedCap = new WindowCap(MAX_USED_EVENTS);
+  private readonly unaskedCap = new WindowCap(MAX_UNASKED_EVENTS);
+  private readonly restatedCap = new WindowCap(MAX_UNASKED_RESTATED_EVENTS);
   /** OBS.unasked-server-move — the last position sent before the pending PlayerTeleport, and whether it ended no watch. */
   private tpFrom: SentPoint | null = null;
   private tpUnasked = false;
@@ -1504,7 +1528,7 @@ export class PortalUseReporter {
   private heldFrom: number | null = null;
   private heldSaid = false;
   private heldLogin = false;
-  private heldSent = 0;
+  private readonly heldCap = new WindowCap(MAX_ARRIVAL_HELD_EVENTS);
 
   constructor(private readonly opts: PortalUseReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -1616,9 +1640,10 @@ export class PortalUseReporter {
     s.cell = info && Number.isFinite(info.cell) ? info.cell >>> 0 : null;
     s.z = p.z;
     const sentAt = this.now();
-    s.path.push(pt); s.pathTimes.push(sentAt);
+    s.path.push(pt); s.pathTimes.push(sentAt); s.pathCells.push(s.cell);
     const kept = recentCount(s.pathTimes, sentAt);
     while (s.path.length > kept) s.path.shift();
+    while (s.pathCells.length > kept) s.pathCells.shift();
     if (info?.kind === 'ap') {
       const at = this.now();
       s.apAt = at;
@@ -1881,8 +1906,7 @@ export class PortalUseReporter {
     this.watch = null;
     if (!w) return;
     const at = this.now();
-    if (!this.allowed(w.guid, at) || this.usedSent >= MAX_USED_EVENTS) return;
-    this.usedSent++;
+    if (!this.allowed(w.guid, at) || !this.usedCap.take(at)) return;
     this.post({
       outcome: 'portal_used', ...this.ids(), trigger: w.trigger, wcid: u32(w.snap.wcid),
       ms: Math.max(0, Math.round(at - w.startedAt)), useSent: w.useSent, serverWalk: w.serverWalk, attempts: w.attempts, ...found,
@@ -1918,15 +1942,11 @@ export class PortalUseReporter {
     const mtsDist = sentDistance(s.mtsPoint, from);
     if (via === 'tp' && (dist === null || dist > UNASKED_SHORT_HOP_M)) return;
     const m = (v: number): number => Math.round(Math.max(-99_999, Math.min(99_999, v)) * 10) / 10 + 0;
+    const at = this.now();
     // MON.unasked-move-arrival-restated — its own cap: it never spends a real snap's.
     if (isArrivalRestated({ via, dist: dist === null ? null : m(dist), dz: known ? m(to.z - from.z) : null, mtsDist: mtsDist === null ? null : m(mtsDist), lcOwed: this.ledger.owed })) {
-      if (this.restatedSent >= MAX_UNASKED_RESTATED_EVENTS) return;
-      this.restatedSent++;
-    } else {
-      if (this.unaskedSent >= MAX_UNASKED_EVENTS) return;
-      this.unaskedSent++;
-    }
-    const at = this.now();
+      if (!this.restatedCap.take(at)) return;
+    } else if (!this.unaskedCap.take(at)) return;
     const before = (end: number, t: number | null): number | null => (t === null ? null : Math.min(86_400_000, Math.max(0, Math.round(end - t))));
     const since = (t: number | null): number | null => before(at, t);
     const dOrNull = (v: number | null): number | null => (v === null ? null : m(v));
@@ -2002,6 +2022,7 @@ export class PortalUseReporter {
         Math.round(at - e.at), dOrNull(e.d), dOrNull(e.dz), e.sentAt === null ? null : Math.max(0, Math.round(e.at - e.sentAt)),
       ]),
       ...(via === 'tp' && tpBody ? tpBody : this.readBody(at)),
+      sent: sentRows(s, at, m),
       mtsPrevDist: dOrNull(sentDistance(s.mtsPrevPoint, to)),
       turns: [pkt?.heading, ...s.mtsHeadings, s.apHeading].map((h) => degreesRight(o.heading, h)),
       motion: s.motion,
@@ -2206,9 +2227,8 @@ export class PortalUseReporter {
   }): void {
     this.outbox.retry();
     const heldMs = this.arrivalHeldMs();
-    if (heldMs !== null && heldMs >= ARRIVAL_HELD_MS && !this.heldSaid && this.heldSent < MAX_ARRIVAL_HELD_EVENTS) {
+    if (heldMs !== null && heldMs >= ARRIVAL_HELD_MS && !this.heldSaid && this.heldCap.take(this.now())) {
       this.heldSaid = true;
-      this.heldSent++;
       this.postArrivalHeld(PORTAL_ARRIVAL_HELD, heldMs);
     }
     if (this.late && this.now() - this.late.verdictAt >= LATE_REPLY_WINDOW_MS) this.lateReply('none', null);
@@ -2234,8 +2254,7 @@ export class PortalUseReporter {
     this.watch = null;
     // The player walked off from a use and never reached the portal: they changed their mind.
     if (w.trigger === 'use' && w.playerMoved && !w.overlappedAfterMove && !this.refused(w)) return;
-    if (!this.allowed(w.guid, at) || this.failedSent >= MAX_FAILED_EVENTS) return;
-    this.failedSent++;
+    if (!this.allowed(w.guid, at) || !this.failedCap.take(at)) return;
     const end = safe(() => this.opts.snapshot(w.guid), null);
     const s = w.snap;
     const mv = w.lastMoveTo;

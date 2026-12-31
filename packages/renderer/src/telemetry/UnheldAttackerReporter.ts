@@ -16,6 +16,7 @@
  * Counts, metres, a hex cell and the wcid. The attacker can be a player, so its name is sent only when the era's own monster
  * table lists it (`monster`; MON.attacker-unheld-named, 2026-12-25: named attackers the client never held).
  */
+import { WindowCap } from './WindowCap.js';
 import type { FramePhase } from './MainThreadCost.js';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { AttackerCensus, FarAttacker } from '../world/ServerObjectManager.js';
@@ -139,7 +140,7 @@ export class UnheldAttackerReporter {
   private readonly outbox: TelemetryOutbox;
   private readonly now: () => number;
   private readonly saidAt = new Map<string, number>();
-  private sent = 0;
+  private readonly cap = new WindowCap(MAX_UNHELD_EVENTS);
 
   constructor(private readonly opts: UnheldAttackerReporterOptions) {
     this.now = opts.now ?? (() => performance.now());
@@ -148,9 +149,9 @@ export class UnheldAttackerReporter {
 
   /** `name` attacked the player (DefenderNotification / EvasionDefender). Returns whether it reported. */
   attacked(name: string, by: 'hit' | 'evade'): boolean {
-    if (!name || this.sent >= MAX_UNHELD_EVENTS) return false;
-    const key = name.toLowerCase();
     const now = this.now();
+    if (!name || this.cap.full(now)) return false;
+    const key = name.toLowerCase();
     const said = this.saidAt.get(key);
     if (said !== undefined && now - said < UNHELD_REPEAT_MS) return false;
     try {
@@ -162,7 +163,7 @@ export class UnheldAttackerReporter {
       if (c.goneMs !== null && c.goneMs < settle) return false;
       if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS + (x.pace?.pageLagMs ?? 0)) return false;
       this.saidAt.set(key, now);
-      this.sent++;
+      this.cap.take(now);
       const ev: UnheldAttackerEvent = {
         outcome: far ? 'attacker_far' : 'attacker_unheld',
         era: this.opts.era(), server: this.opts.server(), trace: this.opts.trace, build: this.opts.build,

@@ -15,7 +15,7 @@ import { authoredMaterialCopy, morphTranslucencyToOriginal, drawAllParts } from 
 // scrollbar's active width); ATTRIBUTE_MAX is no longer read here.
 import { fellowshipUpdateLine, fellowAddedLine, fellowQuitLine, fellowDismissedLine, fellowshipDisbandedLine } from './fellowshipChatLines.js';
 import { defaultChargenSkillClasses, chargenTotalNumSkills } from './chargenSkillDefaults.js';
-import { computeSkillFormula, Heritage, Gender, SkillAdvancementClass, EquipMask, DEFAULT_ATTRIBUTE_CREDITS, Sound, CombatMode, ItemType, COINSTACK_WCID, playerKillerStatusLabel, skillIdLabel, skillAdvancementClassLabel, characterOptionIsSet, CHARACTER_OPTION_BIT_MAP, chatColorFor, shopSellPrice, shopBuyPrice } from '@ac/shared';
+import { PERMANENT_ENCHANTMENT_DURATION, computeSkillFormula, Heritage, Gender, SkillAdvancementClass, EquipMask, DEFAULT_ATTRIBUTE_CREDITS, Sound, CombatMode, ItemType, COINSTACK_WCID, playerKillerStatusLabel, skillIdLabel, skillAdvancementClassLabel, characterOptionIsSet, CHARACTER_OPTION_BIT_MAP, chatColorFor, shopSellPrice, shopBuyPrice } from '@ac/shared';
 import type { InventoryItem, EquippedItem, SpellDefinition, TabooPredicate, MtChatLine, MtChatSpeech } from '@ac/shared';
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getObjectName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
@@ -196,6 +196,7 @@ import { buildLinkStatusPanelText, linkStatusPanelTitle } from './LinkStatusPane
 import {
   EFFECTS_LAYOUT, EFFECTS_ELEMENTS, EFFECTS_ROW, EFFECTS_INFO, POSITIVE_EFFECTS, NEGATIVE_EFFECTS,
   buildEffectsRows, formatEffectDuration, effectsInfoText, combinedEffectsWindow,
+  effectIsBeneficial,
 } from './EffectsPanelModel.js';
 import type { EffectsWindowDef, EffectsRow, EffectsSpellInfo } from './EffectsPanelModel.js';
 import { truncateTextToFit } from './TextTruncation.js';
@@ -25098,7 +25099,7 @@ export class GameUI {
     for (const e of this.activeEnchantments.values()) {
       if (e.isCooldown) continue;
       // With its stat mod (what it changes and by how much): the agent's protections line reads the resistances from it.
-      out.push({ spellId: e.spellId, name: e.name, beneficial: e.isBeneficial, remaining: e.duration < 0 ? -1 : Math.max(0, e.startTime + e.duration - (nowSec - e.appliedAt)), ...(e.statModType !== undefined ? { statModType: e.statModType, statModKey: e.statModKey, statModValue: e.statModValue } : {}) });
+      out.push({ spellId: e.spellId, name: e.name, beneficial: effectIsBeneficial(e, this.effectsSpellInfo(e.spellId)), remaining: e.duration < 0 ? -1 : Math.max(0, e.startTime + e.duration - (nowSec - e.appliedAt)), ...(e.statModType !== undefined ? { statModType: e.statModType, statModKey: e.statModKey, statModValue: e.statModValue } : {}) });
     }
     return out;
   }
@@ -25142,12 +25143,13 @@ export class GameUI {
    * purges only the mult_list + add_list — the vitae slot and the cooldown
    * list are separate members it never touches; ACE server-side agrees
    * (EnchantmentManager.RemoveAllEnchantments: "Removes all enchantments
-   * except for vitae and item spells", excluding Duration == -1). So the
-   * purge event must SPARE vitae + cooldown entries.
+   * except for vitae and item spells", excluding Duration == -1; retail's
+   * PurgeEnchantmentList skips INVALID_TIME too). So the purge event must
+   * SPARE vitae, cooldowns and the permanent enchantments of worn items.
    */
   purgeEnchantments(): void {
     for (const [key, ench] of this.activeEnchantments) {
-      if (!ench.isVitae && !ench.isCooldown) {
+      if (!ench.isVitae && !ench.isCooldown && ench.duration !== PERMANENT_ENCHANTMENT_DURATION) {
         this.activeEnchantments.delete(key);
       }
     }
@@ -25157,7 +25159,8 @@ export class GameUI {
 
   clearBadEnchantments(): void {
     for (const [key, ench] of this.activeEnchantments) {
-      if (!ench.isBeneficial && !ench.isVitae && !ench.isCooldown) {
+      // The wire's Beneficial bit, as retail's purge reads (PurgeBadEnchantmentList @ 00594d10), not the spell table.
+      if (!ench.isBeneficial && !ench.isVitae && !ench.isCooldown && ench.duration !== PERMANENT_ENCHANTMENT_DURATION) {
         this.activeEnchantments.delete(key);
       }
     }
@@ -25178,8 +25181,12 @@ export class GameUI {
     // CORE.5.b — the EoL strip has TWO gmUIElement_EffectsIndicator
     // instances (p268435468 = 1 beneficial / 2 harmful), not one combined
     // "portal-storm" icon: light each from its own enchantment set.
-    const hasBuff = Array.from(this.activeEnchantments.values()).some(e => e.isBeneficial);
-    const hasDebuff = Array.from(this.activeEnchantments.values()).some(e => !e.isBeneficial && !e.isVitae && !e.isCooldown);
+    // Each spell's side is the spell table's (effectIsBeneficial): on a GDL server every buff arrives without the wire's bit.
+    let hasBuff = false, hasDebuff = false;
+    for (const e of this.activeEnchantments.values()) {
+      if (e.isVitae || e.isCooldown) continue;
+      if (effectIsBeneficial(e, this.effectsSpellInfo(e.spellId))) hasBuff = true; else hasDebuff = true;
+    }
     // SWEEP1999.magic MAG-4 — one 1999 indicator (0x4fa740: statusInd_210
     // lit while the registry's mult + add lists hold anything), in the
     // beneficial slot; the harmful one is not drawn.
@@ -32966,6 +32973,18 @@ export class GameUI {
     }
   }
 
+  /**
+   * gmSecureTradeUI::AcceptTheTrade @ 004c9a10 / DeclineTheTrade @ 004c9a90: send, then set our own
+   * acceptance at once (ClientTradeSystem::AcceptTrade @ 0056d9f0 / DeclineTrade @ 0056da10 write
+   * Trade::_accepted, and the button goes to 6 / 1). Never waits for the server's word: ACE echoes
+   * our own AcceptTrade event, the GDL family tells only the partner (BUG.gdl-trade-own-accept).
+   */
+  pressTrade(action: 'accept' | 'decline'): void {
+    if (action === 'accept') this.tradeCallbacks.onAcceptTrade?.();
+    else this.tradeCallbacks.onDeclineTrade?.();
+    this.setTradeData({ ...this.tradeData, yourReady: action === 'accept' });
+  }
+
   /** Read-only snapshot of trade state — main.ts uses this to build AcceptTrade payloads. */
   getTradeData(): Readonly<typeof GameUI.prototype.tradeData> {
     return this.tradeData;
@@ -33026,9 +33045,7 @@ export class GameUI {
     // 0x1000008b → SetVisible(0) (OnVisibilityChanged → CloseTradeNegotiations).
     handle.setInteractive(E.tradeButton, () => {
       const action = tradeButtonPressAction(tradeButtonState(this.tradeData.yourItems.length, this.tradeData.theirItems.length, this.tradeData.yourReady));
-      if (!action) return;
-      if (action === 'accept') this.tradeCallbacks.onAcceptTrade?.();
-      else this.tradeCallbacks.onDeclineTrade?.();
+      if (action) this.pressTrade(action);
     });
     handle.setInteractive(E.clearAll, () => {
       this.tradeCallbacks.onResetTrade?.();

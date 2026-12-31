@@ -222,6 +222,16 @@ export function spellEffectMatchesUIType(uiType: EffectsUIType, bitfield: number
   return uiType === 1 ? beneficial : !beneficial;
 }
 
+/**
+ * CEnchantmentRegistry::UpdateSpellTotals @ 00593c40 (the counts gmUIElement_EffectsIndicator::Update @ 004e6a50 lights
+ * from) and gmEffectsUI::SpellEffectMatchesUIType: the client's own spell table says whether a spell helps. The Beneficial
+ * bit of the wire's stat-mod type does not: ACE sets it, the GDL family leaves it 0 (webac#46, Seedsow). It stands in only
+ * for a spell the table does not hold.
+ */
+export function effectIsBeneficial(e: Pick<EffectsEnchantment, 'isBeneficial'>, info: Pick<EffectsSpellInfo, 'bitfield'> | null): boolean {
+  return info ? (info.bitfield & SPELL_FLAG_BENEFICIAL) !== 0 : e.isBeneficial;
+}
+
 /** Byte-wise strcmp (GetSortedInsertionPlace's inline compare loop). */
 function strcmp(a: string, b: string): number {
   const n = Math.min(a.length, b.length);
@@ -254,8 +264,7 @@ export function buildEffectsRows(
   const rows: EffectsRow[] = [];
   for (const e of enchantmentsInEffect(entries)) {
     const info = spellInfo(e.spellId);
-    const bitfield = info ? info.bitfield : (e.isBeneficial ? SPELL_FLAG_BENEFICIAL : 0);
-    if (!spellEffectMatchesUIType(uiType, bitfield)) continue;
+    if (!spellEffectMatchesUIType(uiType, effectIsBeneficial(e, info) ? SPELL_FLAG_BENEFICIAL : 0)) continue;
     const row: EffectsRow = {
       spellId: e.spellId,
       name: info?.name ?? e.name,

@@ -395,3 +395,48 @@ describe('portal_unasked_move — land, sentNearMs, sentNearDist', () => {
     expect(keys.slice(keys.indexOf('cell'), keys.indexOf('cell') + 5)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist']);
   });
 });
+
+/**
+ * TELEM.unasked-move-sent-path (2026-12-31) — `sent`: the last positions sent with the cell each named. Prod: a hut's room
+ * (0xB59D0103, 7 m across) named from 10.9 m away; the distances alone could not be replayed.
+ */
+describe('portal_unasked_move — sent', () => {
+  const HUT = 0xb59d0103, LAND = 0xb59d001e;
+  const send = (x: ReturnType<typeof rig>, cell: number, px: number, py: number, pz: number): void =>
+    x.r.positionSent(serverFramePoint(cell, px, py, pz), { cell, kind: 'ap', contact: true });
+  const blip = (x: ReturnType<typeof rig>): PortalUnaskedMoveEvent => {
+    x.r.serverMoved('blip', serverFramePoint(LAND, 83.4, 134.1, 56.1), { indoors: false, cell: LAND });
+    return JSON.parse(x.bodies[x.bodies.length - 1]) as PortalUnaskedMoveEvent;
+  };
+
+  it('names each cell and place, oldest first, in every era, and the bridge keeps them', () => {
+    for (const era of ['eor', 'classic-dereth-1-0', 'ac1999-retail']) {
+      const x = rig(era);
+      send(x, LAND, 91.5, 132, 56); x.clock.t += 1000;
+      send(x, LAND, 83.4, 134.1, 56.1); x.clock.t += 960;
+      send(x, HUT, 72.9, 137, 56); x.clock.t += 70;
+      const want = [[2030, 0x1e, 91.5, 132, 56], [1030, 0x1e, 83.4, 134.1, 56.1], [70, 0x103, 72.9, 137, 56]];
+      const e = blip(x);
+      expect(e.sent, era).toEqual(want);
+      expect(sanitizeClientPortal(e)).toMatchObject({ sent: want });
+    }
+  });
+
+  it('keeps the last six, of the last 5 s', () => {
+    const x = rig('eor');
+    send(x, LAND, 10, 10, 56); x.clock.t += 6000;
+    for (let i = 0; i < 8; i++) { send(x, LAND, 80 + i, 130, 56); x.clock.t += 100; }
+    expect(blip(x).sent.map((q) => q[2])).toEqual([82, 83, 84, 85, 86, 87]);
+    const y = rig('eor');
+    send(y, LAND, 10, 10, 56); y.clock.t += 6000; send(y, LAND, 80, 130, 56);
+    expect(blip(y).sent.map((q) => q[2])).toEqual([80]);
+  });
+
+  it('the bridge drops bad rows and a non-array', () => {
+    const x = rig('eor'); send(x, LAND, 80, 130, 56);
+    const e = blip(x);
+    const kept = (sent: unknown): unknown => (sanitizeClientPortal({ ...e, sent } as never) as { sent: unknown }).sent;
+    expect(kept([[1, 2, 3, 4], [5, null, 1, 2, 3], ['x', 1, 1, 1, 1], [7, 1, 'a', 1, 1]])).toEqual([[5, null, 1, 2, 3]]);
+    expect(kept('x')).toBeNull();
+  });
+});

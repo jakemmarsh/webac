@@ -29,6 +29,7 @@
  * Counts, metres, ms and a hex cell. The target can be a player, so its name is sent only when the era's own monster
  * table lists it (UnheldAttackerReporter's rule).
  */
+import { WindowCap } from './WindowCap.js';
 import { ChatMessageType, PhysicsState, WeenieError, WeenieErrorWithString } from '@ac/shared';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { BOLT_REACHED, CAST_OUTCOME, COMPONENTS_BURNED, MANA_DRAINED, incomingCombat } from '../agent/castLines.js';
@@ -41,6 +42,8 @@ export const BOLT_SETTLE_MS = 2_500;
 export const BOLT_FLIGHT_MAX_MS = 10_000;
 /** No UseDone by now: the cast is unanswered. The longest windup is under 8 s on every server. */
 export const BOLT_UNANSWERED_MS = 15_000;
+/** "{spell} cannot be cast on {target}.": the server refused the target (an NPC, a creature that takes no spells). */
+const TARGET_REFUSED = /\bcannot be cast on\b/i;
 /** Nothing at all from the server for this long: the link is what is silent, not the cast. */
 export const BOLT_LINK_QUIET_MS = 5_000;
 /** Events per {@link BOLT_WINDOW_MS}: a lone bolt that flew into something is everyday; a run, or a cast with no bolt, is not. */
@@ -243,8 +246,8 @@ export class BoltOutcomeReporter {
   /** The last watch judged as having done nothing. */
   private settled: Watch | null = null;
   private run: (Place & { n: number; at: number }) | null = null;
-  private readonly plainTimes: number[] = [];
-  private readonly oddTimes: number[] = [];
+  private readonly plainTimes = new WindowCap(PLAIN_PER_WINDOW, BOLT_WINDOW_MS);
+  private readonly oddTimes = new WindowCap(ODD_PER_WINDOW, BOLT_WINDOW_MS);
   /** Events the rate cap held back. */
   capped = 0;
 
@@ -336,13 +339,16 @@ export class BoltOutcomeReporter {
     });
   }
 
-  /** A line of the server's own (never another player's speech). */
+  /** A line of the server's own, in chat or as a transient string (never another player's speech). */
   serverLine(text: string): void {
     this.guard(() => {
       const w = this.newest;
       if (!w) return;
       if (COMPONENTS_BURNED.test(text)) { w.comps ??= this.now() - w.at; this.countCrowd(w); return; }
       if (MANA_DRAINED.test(text)) { w.drained = true; return; }
+      // ACE Player_Magic.cs VerifySpellTarget: this line as a transient string, then a UseDone of 0. It names the spell and
+      // the target, so it is read before the lines that say a bolt arrived.
+      if (TARGET_REFUSED.test(text)) { if (w.done === null) this.refused(true); return; }
       if (incomingCombat(text)) return;
       if (BOLT_REACHED.test(text) || parseOwnHitLine(text)) { this.reached(); return; }
       if (/you've earned [\d,]+ experience/i.test(text)) return; // a fellow's kill, a quest: nothing about this bolt
@@ -609,7 +615,7 @@ export class BoltOutcomeReporter {
     const b = w.bolts[0] ?? null;
     const read = readOf(w, b);
     const plain = row === 1 && b !== null;
-    if (!this.allow(plain ? this.plainTimes : this.oddTimes, plain ? PLAIN_PER_WINDOW : ODD_PER_WINDOW)) return;
+    if (!this.allow(plain ? this.plainTimes : this.oddTimes)) return;
     const echo = world.echo(), cell = world.cell(), lone = [...w.lone.values()];
     const r = (v: number | null): number | null => (v === null ? null : Math.round(v));
     const ev: BoltNoEffectEvent = {
@@ -646,12 +652,10 @@ export class BoltOutcomeReporter {
   }
 
   /** A sliding window's cap. */
-  private allow(times: number[], max: number): boolean {
-    const now = this.now();
-    while (times.length && now - times[0] >= BOLT_WINDOW_MS) times.shift();
-    if (times.length >= max) { this.capped++; return false; }
-    times.push(now);
-    return true;
+  private allow(cap: WindowCap): boolean {
+    if (cap.take(this.now())) return true;
+    this.capped++;
+    return false;
   }
 
   /** Another character's session, or this one's end: nothing of it carries over. */

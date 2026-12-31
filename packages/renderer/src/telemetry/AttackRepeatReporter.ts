@@ -68,6 +68,7 @@
  * clientWorld.ts sanitizeClientAttackRepeat). At most ENDED_PER_WINDOW + STUCK_PER_WINDOW per CAP_WINDOW_MS per page
  * (the bridge's shared in-world budget is 40 per 10 min per address; portal_used and move_limiter spend it too).
  */
+import { WindowCap } from './WindowCap.js';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { RepeatEndInfo, RepeatEndReason } from '../controllers/AttackRequest.js';
 import { boundNetDiagnostics } from '@ac/network';
@@ -254,9 +255,9 @@ export class AttackRepeatReporter {
   private pendingEnd: Ended | null = null;
   /** The ended repeat whose body is watched until STUCK_CHECK_MS (longer while a hold younger than STUCK_RELEASE_MIN_MS runs, and after `none_yet`). */
   private watch: Ended | null = null;
-  private readonly endedPosts: number[] = [];
-  private readonly stuckPosts: number[] = [];
-  private readonly stuckEndPosts: number[] = [];
+  private readonly endedPosts = new WindowCap(ENDED_PER_WINDOW, CAP_WINDOW_MS);
+  private readonly stuckPosts = new WindowCap(STUCK_PER_WINDOW, CAP_WINDOW_MS);
+  private readonly stuckEndPosts = new WindowCap(STUCK_PER_WINDOW, CAP_WINDOW_MS);
   /** The last server motion applied to the player this session. */
   private lastServer: { at: number; note: ServerMotionNote } | null = null;
   /** TELEM.attack-repeat-stuck-trail — the last TRAIL_KEEP server motions, attack events and sends this session. */
@@ -468,19 +469,19 @@ export class AttackRepeatReporter {
   private settleEnd(e: Ended): void {
     if (this.pendingEnd === e) this.pendingEnd = null;
     if (e.info.target !== 0 && !safe(() => this.opts.targetAlive(e.info.target), true)) return;
-    if (!this.allow(this.endedPosts, ENDED_PER_WINDOW)) return;
+    if (!this.allow(this.endedPosts)) return;
     this.post({ outcome: 'attack_repeat_ended', ...this.ids(), ...this.fields(e, e.body) });
   }
 
   private postStuck(e: Ended, body: AttackBodyState, sinceEndMs: number, by: StuckEndedBy): boolean {
-    if (!this.allow(this.stuckPosts, STUCK_PER_WINDOW)) return false;
+    if (!this.allow(this.stuckPosts)) return false;
     this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(sinceEndMs)), endedBy: by, ...this.netField() });
     return true;
   }
 
   /** One per posted `none_yet` (so at most STUCK_PER_WINDOW per window as well). */
   private postStuckEnd(e: Ended, body: AttackBodyState, sinceEndMs: number, by: StuckEndedBy): void {
-    if (!this.allow(this.stuckEndPosts, STUCK_PER_WINDOW)) return;
+    if (!this.allow(this.stuckEndPosts)) return;
     this.post({ outcome: 'attack_repeat_stuck_end', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(sinceEndMs)), endedBy: by, ...this.netField() });
   }
 
@@ -532,12 +533,10 @@ export class AttackRepeatReporter {
   }
 
   /** A sliding CAP_WINDOW_MS cap. */
-  private allow(times: number[], max: number): boolean {
-    const now = this.now();
-    while (times.length && now - times[0] >= CAP_WINDOW_MS) times.shift();
-    if (times.length >= max) { this.capped++; return false; }
-    times.push(now);
-    return true;
+  private allow(cap: WindowCap): boolean {
+    if (cap.take(this.now())) return true;
+    this.capped++;
+    return false;
   }
 
   private post(ev: AttackRepeatEvent): void {

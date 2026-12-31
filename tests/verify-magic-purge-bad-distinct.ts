@@ -143,6 +143,21 @@ describe('GameUI.clearBadEnchantments removes only harmful enchantments (require
     expect(remaining).toEqual([1, 2, 3]);
   });
 
+  it('both purges leave a worn item\'s permanent spells: they still work after a death', () => {
+    const container = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(container);
+    const ui: any = new GameUICtor(container);
+    const add = (spellId: number, isBeneficial: boolean, duration: number) => ui.addEnchantment({
+      spellId, layer: 1, name: `s${spellId}`, iconId: 0, isBeneficial, isVitae: false, isCooldown: false, duration, startTime: 0,
+    });
+    const ids = () => [...ui.activeEnchantments.values()].map((e: any) => e.spellId).sort((a: number, b: number) => a - b);
+    add(1, true, -1); add(2, false, -1); add(3, true, 1800); add(4, false, 30);
+    ui.clearBadEnchantments();
+    expect(ids()).toEqual([1, 2, 3]);
+    ui.purgeEnchantments();
+    expect(ids()).toEqual([1, 2]);
+  });
+
   it('purgeEnchantments (death purge) removes buffs AND debuffs but keeps vitae + cooldowns (CORE.5.b.a)', () => {
     // ACE RemoveAllEnchantments: "Removes all enchantments except for
     // vitae and item spells"; retail CEnchantmentRegistry::PurgeEnchantments

@@ -42,7 +42,7 @@ import type { UpdatePositionData, AutonomousPositionData, ObjDescEventData, Move
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
-import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, PlayerKillerStatus, STACK_FIGURE_INTS, applyStackPropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
+import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyBool, PropertyInstanceId, PropertyInt, PlayerKillerStatus, STACK_FIGURE_INTS, applyStackPropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
@@ -806,6 +806,45 @@ export function applyPublicUpdatePropertyInt(obj: ServerObject, key: number, val
       // Its count, value or burden, on the record and on the create kept for a pick-up and a later drop.
       if (STACK_FIGURE_INTS.has(key)) updateWorldObjectFigures(obj, (rec) => { applyStackPropertyInt(rec, key, value); });
   }
+}
+
+/**
+ * BUG.public-bool-iid-not-applied — a public bool on the object's description: the six bits
+ * ACCWeenieObject::OnStatUpdated @ 0058c680 keeps (Stuck 1, Locked 3, Inscribable 0x16,
+ * UiHidden 0x18, IgnoreHouseBarriers 0x19, HiddenAdmin 0x1a).
+ *
+ * Locked is the Openable bit turned round (@ 0058bca0). The GDL family clears that bit in the
+ * CreateObject of a locked container, and ACE does by default, so a chest picked or unlocked while
+ * in sight stayed "locked" to every drop and opened as a list with no free cells.
+ */
+export function applyPublicUpdatePropertyBool(obj: ServerObject, key: number, value: boolean): void {
+  const setFlag = (bit: ObjectDescriptionFlag, on: boolean): void => {
+    obj.objectDescFlags = (on ? obj.objectDescFlags | bit : obj.objectDescFlags & ~bit) >>> 0;
+  };
+  switch (key) {
+    case PropertyBool.Stuck: setFlag(ObjectDescriptionFlag.Stuck, value); break;
+    case PropertyBool.Locked:
+      obj.isLocked = value;
+      setFlag(ObjectDescriptionFlag.Openable, !value);
+      break;
+    case PropertyBool.Inscribable: setFlag(ObjectDescriptionFlag.Inscribable, value); break;
+    case PropertyBool.UiHidden:
+      obj.uiHidden = value;
+      setFlag(ObjectDescriptionFlag.UiHidden, value);
+      break;
+    case PropertyBool.IgnoreHouseBarriers: setFlag(ObjectDescriptionFlag.ImmuneCellRestrictions, value); break;
+    case PropertyBool.HiddenAdmin: setFlag(ObjectDescriptionFlag.HiddenAdmin, value); break;
+  }
+}
+
+/**
+ * A public instance id on the object's description (@ 0058e220): its monarch (the radar's
+ * allegiance shape, CORE.17.d) and its house's owner. The GDL family tells a house's hooks their
+ * new owner this way when it is bought, and a hook with no owner refuses every item.
+ */
+export function applyPublicUpdatePropertyInstanceId(obj: ServerObject, key: number, value: number): void {
+  if (key === PropertyInstanceId.Monarch) obj.monarchGuid = value;
+  else if (key === PropertyInstanceId.HouseOwner) obj.houseOwnerId = value;
 }
 
 /**

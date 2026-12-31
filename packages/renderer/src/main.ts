@@ -33,7 +33,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable, acStringHash, getStringFromTable, getString } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, isInteriorCellIndex, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getObjectName, type ObjectNameSource } from '@ac/shared';
 import type { PendingTieBind } from '@ac/shared';
-import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, missileLaunchSpeed, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
+import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, missileLaunchSpeed, foldAppraisalProfiles, mtWornItemOf, mtPlayerEnchantmentOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
 import { routeViewContents } from './world/ViewContentsRouter.js';
 import { closeCurrentContainer, releaseGroundObject as releaseGroundObjectState } from './world/CloseCurrentContainer.js';
@@ -53,7 +53,7 @@ import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRO
 import type { InventoryItem, MtChatSpeech } from '@ac/shared';
 import { InventoryRequestTracker, InventoryRequest, characterOptionIsSet, ObjectDescriptionFlag, itemTypeLabel, vtVcsCategory } from '@ac/shared';
 import type { AttemptFailedObject } from '@ac/shared';
-import { recordInventoryRequestFromAction, handleAttemptFailed, attemptFailedAnsweredGuids, gateInventoryRequestSend, respondToVendorOpen, type InventoryObjectState } from './inventory/InventoryRequests.js';
+import { recordInventoryRequestFromAction, handleAttemptFailed, attemptFailedAnsweredGuids, gateInventoryRequestSend, respondToVendorOpen, respondToShopUseDone, type InventoryObjectState } from './inventory/InventoryRequests.js';
 import { smartBoxPhysicsSteps, MAX_QUANTUM, inventoryRequestRefusalText } from '@ac/shared';
 import { WaterMap, LandWaterType, canAttackTarget, canUseTarget, canAddToTrade, canOpenTrade, getPlayerFormula, spellComponentsSatisfied, appropriateSpellFormula, SPELL_COMPONENT_DID_MAPPER_ID, resolveAllegiancePatron, DEFAULT_WEAPON_SPEED, resolveCombatManeuverTableDid } from '@ac/shared';
 import { SceneManager } from './scene/SceneManager.js';
@@ -147,7 +147,7 @@ import { createHostAttack } from './agent/hostAttack.js';
 import { agentBurdenPercent, agentBurdenText } from './agent/burdenLine.js';
 import { publicDescFields, rememberAppraisal } from './agent/inventoryRow.js';
 import { creatureVitals, noteStatUpdate, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
-import { weaponAuras } from './agent/ownFigures.js';
+import { weaponAuras, withSpellsOnItem } from './agent/ownFigures.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
 import { KnownSpellRows } from './agent/knownSpellRows.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
@@ -396,7 +396,7 @@ import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inve
 import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, HearSpeechData, PropertyUpdateData, VitalUpdateData, TurbineChatData, CombatNotificationData, TransientStringData, TellData, IdentifyResponseData, VendorInfoData, BookDataResponse, BookPageDataResponse, BookPageEditResponse, SkillUpdateData } from './network/ServerMessageHandler.js';
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
-import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, descFlagsForPkStatus, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
+import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyBool, applyPublicUpdatePropertyInstanceId, descFlagsForPkStatus, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
@@ -442,7 +442,9 @@ import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
 import { harDumpText } from './chat/HouseAccessText.js';
-import { routeObjectSubject, buildInventoryEntry, WorldObjectRecords, PendingContainIds } from './network/objectSubjectRouting.js';
+import { routeOwnPublicProperties } from './network/OwnPublicProperties.js';
+import { applyCurrentVital } from './player/CurrentVital.js';
+import { applySelfSubject, routeObjectSubject, buildInventoryEntry, WorldObjectRecords, PendingContainIds } from './network/objectSubjectRouting.js';
 import { NonWorldObjectRecords, placeKnownObjectByPosition } from './world/NonWorldObjectRecords.js';
 import { setBounded } from './world/BoundedRecords.js';
 import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
@@ -959,6 +961,8 @@ let boltOutcomeReporter: BoltOutcomeReporter | null = null;
 let boltWorld: BoltWorld | null = null;
 /** BUG.hidden-page-runs-minutes-behind — how far behind the server's messages this page ran lately (NetDiagnostics.pageLagMaxMs); set with the connection. */
 let pageLagMs: () => number | null = () => null;
+/** TELEM.page-behind — how old the last of the worker's messages this page handled is now (NetDiagnostics.snapAgeMs). */
+let pageBehindMs: () => number | null = () => null;
 let attackRepeatBody: () => AttackBodyState = () => ({ forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null });
 let attackRepeatTargetAlive: (guid: number) => boolean = () => true;
 /** TELEM.attack-repeat-stuck-early-check: the kind of the selected object and the combat style (never which object). */
@@ -1511,6 +1515,7 @@ async function main() {
     glHistory: () => webGlContextHistory(),
     viewRenders: viewRenderCount,
     pageLagMs: () => pageLagMs(),
+    behindMs: () => pageBehindMs(),
     // TELEM.resource-beat — the JS heap and DOM size, read once per 15 visible minutes in the world.
     ...pageResourceSources(document, performance as Performance & { memory?: { usedJSHeapSize?: unknown } }),
     // TELEM.text-canvas-counts — the UI's text canvases that hold a backing (counters; no DOM walk).
@@ -9322,6 +9327,7 @@ async function main() {
   // this connection's diagnostics while its socket is open (a list held behind a gap vs never sent).
   preworldReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
   pageLagMs = () => aceConnection.getDiagnostics().pageLagMaxMs ?? null;
+  pageBehindMs = () => aceConnection.getDiagnostics().snapAgeMs ?? null;
   // OBS.portal-fail-net-snapshot — a portal failure / late reply and an objsend_after carry this connection's health at that moment
   // (server or link lag vs a client bug). Every era: ClientConnection, Connection1999 and the worker client all have it.
   portalUseReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
@@ -10916,7 +10922,7 @@ async function main() {
         // RECON.object-is-attackable-port — its ObjectDescriptionFlag bits (PK /
         // PK-lite / FreePK) still go to the object manager: ObjectIsAttackable's
         // pairing and blocksLocalPlayer read them, and they were always 0.
-        if (route === 'self') { serverObjectManager?.setPlayerDescFlags(data.objectDescFlags ?? 0); serverObjectManager?.setPlayerUseDesc(data); return; }
+        if (route === 'self') { applySelfSubject(data, playerState, serverObjectManager); return; }
 
         // Items belonging to the player (inventory, equipped, or in a side pack)
         if (route === 'own-inventory') {
@@ -11346,8 +11352,21 @@ async function main() {
       updateHUD: () => gameUI.updateHUD(),
     };
 
+    /** A current vital from either message (CurrentVital.ts): the bars, the open panel, and what losing health means. */
+    const applyOwnCurrentVital = (data: VitalUpdateData): void => {
+      const change = applyCurrentVital(playerState, data.key, data.value);
+      if (!change) return;
+      // Health lost to anything (a spell, a fall, a trap): a planned bridge handover waits (session/DrainHandover.ts).
+      if (change.healthLost) lastCombatAt = Date.now();
+      logVitalAboveMax(change.vital, data.value, change.aboveMax);
+      // BUG.char-panel-vitals-stale-on-tick — the panel's Health / Stamina / Mana rows follow every tick.
+      gameUI.hudState.updateVitals(playerState);
+      gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList);
+    };
+
     // Wire up all server message handlers
-    serverMessageHandler.setHandlers(gateObjectHandlers({
+    // A public property update naming our own character is a private one (OwnPublicProperties).
+    serverMessageHandler.setHandlers(gateObjectHandlers(routeOwnPublicProperties({
       // ── Object lifecycle ──
       onObjectCreate: (data: CreateObjectData) => {
         // TELEMETRY.objsend-diagnostics — inside an objsend window: was this a guid the client held at the command?
@@ -11902,6 +11921,7 @@ async function main() {
         // DECOMP.transient-string-notice — Handle_Communication__TransientString
         // @ 0057d460: AddTextToScroll(text, 0x1a) — the spew-box notice.
         showTransientString(data.message);
+        boltOutcomeReporter?.serverLine(data.message); // TELEM.bolt-no-effect: "{spell} cannot be cast on {target}."
         if (data.message.trim() === OUT_OF_AMMO_TEXT) attackRequest?.noteOutOfAmmunition(); // ACE Player_Missile.cs:253
         // BUG.nonpositional-human-table-sounds — no chime: retail's client
         // plays nothing for a transient string (audio/RetailLocalSounds).
@@ -12198,12 +12218,9 @@ async function main() {
         // but never read anywhere. Seed playerState so allegiance-aware UI
         // has a correct value immediately at login instead of only after
         // the Allegiance panel's own AllegianceUpdateRequest round-trip.
-        // Monarch is NOT read here: PropertyInstanceId.cs tags Patron(25)
-        // and Allegiance(24) [SendOnLogin] but Monarch(26) carries no such
-        // attribute, so ACE's login snapshot never carries it —
-        // playerState.monarchGuid stays at its default until the live
-        // PrivateUpdatePropertyInstanceId broadcast or the Allegiance
-        // panel's own round-trip populates it.
+        // Monarch is NOT read here: ACE's login snapshot never carries it
+        // (PropertyInstanceId.cs: no [SendOnLogin]), and retail reads it from
+        // our own CreateObject's weenie description (applySelfSubject).
         const initialPatron = desc.propertiesInstanceId.get(PropertyInstanceId.Patron);
         if (initialPatron !== undefined) playerState.patronGuid = initialPatron;
         const initialAllegiance = desc.propertiesInstanceId.get(PropertyInstanceId.Allegiance);
@@ -12850,10 +12867,6 @@ async function main() {
         // Update the mirrored ServerObject field if we know the object.
         // Routing table lives in applyPublicUpdatePropertyInt (FAITHFUL.344)
         // so it's independently testable, not just pinned as main.ts source.
-        if (myPlayerGuid !== null && data.guid === myPlayerGuid && data.key === PropertyInt.PlayerKillerStatus) {
-          playerState.applyServerIntProp(data.key, val);
-          setOwnPkStatus(val);
-        }
         const obj = serverObjectManager?.getObject(data.guid);
         if (obj) {
           applyPublicUpdatePropertyInt(obj, data.key, val);
@@ -12901,20 +12914,8 @@ async function main() {
         //   PropertyBool.UiHidden — Hook.cs:259 (house display hook hides
         //     its trophy item when the homeowner toggles "show on hook").
         const val = data.value as boolean;
-        // BUG.spellcast-cost-components — a Public update addressed to our
-        // own guid (ACE @requirecomps) updates the local player's flags too.
-        if (myPlayerGuid !== null && data.guid === myPlayerGuid) playerState.applyServerBool(data.key, val);
         const obj = serverObjectManager?.getObject(data.guid);
-        if (obj) {
-          switch (data.key) {
-            case PropertyBool.Locked:
-              obj.isLocked = val;
-              break;
-            case PropertyBool.UiHidden:
-              obj.uiHidden = val;
-              break;
-          }
-        }
+        if (obj) applyPublicUpdatePropertyBool(obj, data.key, val);
         console.log(`[Property] PublicBool: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
       },
       onPublicUpdatePropertyFloat: (data: PropertyUpdateData) => {
@@ -13016,12 +13017,9 @@ async function main() {
           if (data.key === PropertyInstanceId.Patron) playerState.patronGuid = val;
           else if (data.key === PropertyInstanceId.Monarch) playerState.monarchGuid = val;
           else if (data.key === PropertyInstanceId.Allegiance) playerState.allegianceGuid = val;
-        } else if (data.key === PropertyInstanceId.Monarch) {
-          // CORE.17.d — keep the observed object's monarch current so the
-          // radar's allegiance-member blip shape (ACCWeenieObject::
-          // IsAllegianceMember) follows live swear/break changes.
+        } else {
           const other = serverObjectManager?.getObject(data.guid);
-          if (other) other.monarchGuid = val;
+          if (other) applyPublicUpdatePropertyInstanceId(other, data.key, val);
         }
         console.log(`[Property] PublicIID: guid=0x${data.guid.toString(16)} key=${data.key} value=0x${val.toString(16)}`);
       },
@@ -13038,11 +13036,6 @@ async function main() {
           [VitalKey.MaxHealth]:  VitalId.Health,
           [VitalKey.MaxStamina]: VitalId.Stamina,
           [VitalKey.MaxMana]:    VitalId.Mana,
-        };
-        const curVitalMap: Record<number, VitalId> = {
-          [VitalKey.Health]:  VitalId.Health,
-          [VitalKey.Stamina]: VitalId.Stamina,
-          [VitalKey.Mana]:    VitalId.Mana,
         };
 
         const maxVitalId = maxVitalMap[data.key];
@@ -13067,35 +13060,13 @@ async function main() {
           return;
         }
 
-        const curVitalId = curVitalMap[data.key];
-        if (curVitalId !== undefined) {
-          // Current value update
-          logVitalAboveMax(curVitalId, data.value, playerState.vitals.setCurrent(curVitalId, data.value, playerState.attributes));
-          // BUG.char-panel-vitals-stale-on-tick — see comment above.
-          gameUI.hudState.updateVitals(playerState);
-          gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList);
-        }
+        // The GDL family's every tick, blow and heal comes here too: it has no 0x02E9.
+        applyOwnCurrentVital(data);
       },
       onPrivateUpdateAttribute2ndLevel: (data: VitalUpdateData) => {
         if (data.key === VitalKey.Mana) boltOutcomeReporter?.mana(data.value); // TELEM.bolt-no-effect
         gameUI.statQualityChanged(); // AUDIT.ac1999-request-completion — the 1999 stat fan-outs end the raise guard
-        // Per ACE Vital.cs: current-vital keys are Health=2 / Stamina=4 / Mana=6.
-        const vitalMap: Record<number, VitalId> = {
-          [VitalKey.Health]:  VitalId.Health,
-          [VitalKey.Stamina]: VitalId.Stamina,
-          [VitalKey.Mana]:    VitalId.Mana,
-        };
-        const vitalId = vitalMap[data.key];
-        if (vitalId !== undefined) {
-          // Health lost to anything (a spell, a fall, a trap): a planned bridge handover waits (session/DrainHandover.ts).
-          if (vitalId === VitalId.Health && data.value < playerState.vitals.getCurrent(VitalId.Health)) lastCombatAt = Date.now();
-          logVitalAboveMax(vitalId, data.value, playerState.vitals.setCurrent(vitalId, data.value, playerState.attributes));
-          // BUG.char-panel-vitals-stale-on-tick — damage/heal/regen ticks
-          // reach here (not onPrivateUpdateVital); without this the panel's
-          // Health/Stamina/Mana rows go stale on every combat/regen tick.
-          gameUI.hudState.updateVitals(playerState);
-          gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList);
-        }
+        applyOwnCurrentVital(data);
       },
       onPrivateUpdateAttribute: (data) => {
         gameUI.statQualityChanged(); // AUDIT.ac1999-request-completion — the 1999 stat fan-outs end the raise guard
@@ -14223,6 +14194,7 @@ async function main() {
         // Same retail handler as onCommunicationTransientString
         // (DECOMP.transient-string-notice): the 0x1a spew-box notice.
         showTransientString(data.message);
+        boltOutcomeReporter?.serverLine(data.message); // TELEM.bolt-no-effect: "{spell} cannot be cast on {target}."
         if (data.message.trim() === OUT_OF_AMMO_TEXT) attackRequest?.noteOutOfAmmunition();
       },
 
@@ -14660,6 +14632,7 @@ async function main() {
         // GAP.client-busy-cursor-count — Handle_Item__UseDone @ 00564900
         // decrements m_cBusy first (the Use / cast / Buy / Sell's increment).
         busyCount.decrement();
+        respondToShopUseDone(inventoryRequests); // BUG.classicace-refused-buy-lock
         // FAITHFUL.386 — Surface the WeenieError from UseDone to chat.
         // ACE sends GameEventUseDone with a WeenieError on every failed
         // use attempt (lockpicking, mana stones, tinkering, salvage,
@@ -15264,7 +15237,7 @@ async function main() {
         gameUI.itemRequestAnswered(data.guid);
         applySetStackSize(setStackSizeDeps, data);
       },
-    }, objectBlobGate));
+    }, () => aceCharGuid), objectBlobGate));
 
 
     // Generic GameAction sender for ACE server
@@ -19598,7 +19571,8 @@ async function main() {
           const cb = gameUI['tradeCallbacks'];
           if (!gameUI.getTradeData().partnerGuid) return false;
           if (action === 'add') { if (!guid) return false; cb.onAddItemToTrade?.(guid, gameUI.getTradeData().yourItems.length); return true; }
-          ({ accept: cb.onAcceptTrade, decline: cb.onDeclineTrade, reset: cb.onResetTrade, close: cb.onCloseTrade })[action]?.();
+          if (action === 'accept' || action === 'decline') gameUI.pressTrade(action);
+          else ({ reset: cb.onResetTrade, close: cb.onCloseTrade })[action]?.();
           return true;
         },
         route: (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts),
@@ -19974,9 +19948,9 @@ async function main() {
             const spell = (id: number) => { const sp = spellTable?.spells.get(id); return sp ? { id, name: sp.name, family: sp.category, difficulty: sp.power, offensive: (sp.bitfield & 0x4) === 0 } : null; };
             const enchantment = (id: number) => { const sp = spellTable?.spells.get(id); return sp ? { family: sp.category, difficulty: sp.power } : null; };
             const now = performance.now();
-            return playerState.equipment.getAll().map((e) => mtWornItemOf(e, agentAppraisals.get(e.id >>> 0), spell, enchantment, now));
+            return playerState.equipment.getAll().map((e) => mtWornItemOf(e, withSpellsOnItem(agentAppraisals.get(e.id >>> 0)), spell, enchantment, now));
           },
-          playerEnchantments: () => playerState.enchantments.getRegistryEntries().map((en) => ({ family: en.spellCategory, difficulty: en.powerLevel, timeRemaining: en.duration < 0 ? Infinity : en.duration + en.startTime })),
+          playerEnchantments: () => playerState.enchantments.getRegistryEntries().map(mtPlayerEnchantmentOf),
           now: () => performance.now(),
         },
       });
@@ -23051,6 +23025,7 @@ async function main() {
     });
     // RELEASE.first-minute — counters only (WorldReporter.frame); the world counts as drawn once no portal space covers it.
     const frameWorkMs = performance.now() - workStart;
+    worldReporter?.step(draw, frameWorkMs, framePhases.frameMs); // TELEM.page-behind
     if (draw) worldReporter?.frame(now, gameStarted && !gameUI.portalSpaceCovering, frameWorkMs, framePhases.frameMs, framePhases.routineMs);
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).

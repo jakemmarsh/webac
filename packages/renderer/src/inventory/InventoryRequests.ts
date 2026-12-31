@@ -178,6 +178,19 @@ export function respondToVendorOpen(tracker: InventoryRequestTracker, vendorGuid
   return tracker.respond(vendorGuid);
 }
 
+/**
+ * BUG.classicace-refused-buy-lock — a UseDone while a Buy / Sell is still pending ends it. A departure from retail,
+ * whose client releases a shop event only on VendorInfo (gmVendorUI::OpenVendor @ 004c4ba0) or 0x00A0. ACE answers a
+ * refused purchase with 0x00A0 before its UseDone (Player_Commerce.cs:26-49), and the GDL family and AC1999 re-send
+ * VendorInfo (ClientEvents.cpp TryBuyItems); ClassicACE sends only the UseDone (its Player_Commerce.cs:18-50), as do the
+ * others when the vendor is gone. The request then never ended: every use, pick-up and move after a purchase refused for
+ * burden or pack space read "You can only move or use one item at a time" until a vendor's window was opened again.
+ * A completed purchase's VendorInfo comes before its UseDone, so nothing changes there.
+ */
+export function respondToShopUseDone(tracker: InventoryRequestTracker): boolean {
+  return tracker.pendingRequest === InventoryRequest.ShopEvent && tracker.respond(tracker.pendingObjectId);
+}
+
 export interface AttemptFailedOutcome {
   /** The object ServerSaysAttemptFailed ran on (the pending one, else the message's), or 0 when it did not resolve. */
   readonly objectId: number;

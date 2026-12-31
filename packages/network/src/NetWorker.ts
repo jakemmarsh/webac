@@ -18,6 +18,7 @@ import { createConnection } from './createConnection.js';
 import type { GameMessageGroup } from './GameMessageGroup.js';
 import type { LoginProfile } from './LoginProfile.js';
 import type { NetDiagnostics } from './NetDiagnostics.js';
+import { PacedBeat } from './PacedBeat.js';
 import type { LinkSample } from './ThreadStall.js';
 
 /** What the page uses of a session connection (ClientConnection or NetWorkerClient). */
@@ -70,11 +71,14 @@ export type NetCommand =
   | { t: 'logOff' }
   | { t: 'routines' }
   | { t: 'text'; text: string }
-  | { t: 'handover' };
+  | { t: 'handover' }
+  /** The page handled the last timed snapshot (`beat`): the next may go. Answered by nothing. */
+  | { t: 'seen' };
 
 export type NetReply =
   | { t: 'event'; event: ConnectionEvent; snap: NetSnapshot }
-  | { t: 'snap'; snap: NetSnapshot };
+  /** `beat`: the timed one; the page answers it with `seen`. */
+  | { t: 'snap'; snap: NetSnapshot; beat?: true };
 
 /** The side of a MessagePort / worker scope the host needs. */
 export interface NetPort {
@@ -82,7 +86,11 @@ export interface NetPort {
   addEventListener(type: 'message', listener: (ev: { data: NetCommand }) => void): void;
 }
 
-/** How often the worker refreshes the page's snapshot between events. */
+/**
+ * How often the worker refreshes the page's snapshot between events, one at a time (PacedBeat): until 2026-12-31 it went
+ * out whether or not the page had taken the last, so a page behind on its messages got four more a second in the same
+ * line (BUG.net-snapshot-beats-queue). Events are never held back.
+ */
 export const NET_SNAPSHOT_INTERVAL_MS = 250;
 
 /**
@@ -91,6 +99,7 @@ export const NET_SNAPSHOT_INTERVAL_MS = 250;
  */
 export function hostClientConnection(port: NetPort): () => void {
   let conn: NetConnection | null = null;
+  let beat: PacedBeat | null = null;
   const snapshot = (): NetSnapshot => {
     const now = Date.now();
     return {
@@ -103,9 +112,13 @@ export function hostClientConnection(port: NetPort): () => void {
   };
   port.addEventListener('message', (ev) => {
     const cmd = ev.data;
+    // A page that was stopped took an old one: the current state follows at once.
+    if (cmd.t === 'seen') { beat?.done(true); return; }
     if (cmd.t === 'init') {
       conn = createConnection(cmd.url, cmd.loginProfile ? { loginProfile: cmd.loginProfile } : {});
       conn.on((event) => port.postMessage({ t: 'event', event, snap: snapshot() }));
+      beat?.stop();
+      beat = new PacedBeat(() => port.postMessage({ t: 'snap', snap: snapshot(), beat: true }), NET_SNAPSHOT_INTERVAL_MS);
       return;
     }
     if (!conn) return;
@@ -125,6 +138,5 @@ export function hostClientConnection(port: NetPort): () => void {
     }
     port.postMessage({ t: 'snap', snap: snapshot() });
   });
-  const timer = setInterval(() => { if (conn) port.postMessage({ t: 'snap', snap: snapshot() }); }, NET_SNAPSHOT_INTERVAL_MS);
-  return () => clearInterval(timer);
+  return () => beat?.stop();
 }

@@ -177,6 +177,11 @@ export class HandlerMeter {
   calls = 0;
   longestMs = 0;
   longestOp: string | null = null;
+  /** Since page load, never reset (PageLoad.ts reads differences). */
+  pageMs = 0;
+  pageCalls = 0;
+  /** The longest call since the last takePeak. */
+  private peak: { ms: number; op: string } | null = null;
   constructor(private readonly clock: () => number = () => performance.now()) {}
 
   reset(): void {
@@ -190,13 +195,23 @@ export class HandlerMeter {
     if (!(ms >= 0) || !Number.isFinite(ms)) return;
     this.totalMs += ms;
     this.calls++;
-    if (ms > this.longestMs) {
-      this.longestMs = ms;
-      this.longestOp = opToken(typeof op === 'function' ? op() : op);
-    }
+    this.pageMs += ms;
+    this.pageCalls++;
+    const longest = ms > this.longestMs;
+    if (!longest && ms <= (this.peak?.ms ?? 0)) return;
+    const token = opToken(typeof op === 'function' ? op() : op);
+    if (longest) { this.longestMs = ms; this.longestOp = token; }
+    if (ms > (this.peak?.ms ?? 0)) this.peak = { ms, op: token };
   }
 
-  /** Run `fn`, adding its time under `op` (a function is called only for a new longest). */
+  /** The longest call since this was last asked. */
+  takePeak(): { ms: number; op: string } | null {
+    const p = this.peak;
+    this.peak = null;
+    return p;
+  }
+
+  /** Run `fn`, adding its time under `op` (a function is called only for a new longest or peak). */
   time<T>(op: string | (() => string), fn: () => T): T {
     if (depth > 0) return fn();
     depth++;

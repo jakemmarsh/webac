@@ -21,6 +21,7 @@
  * - Death clears them all (ACE strips item enchantments with the rest), as
  *   VTank's death handler does; so does a clock that went backwards.
  */
+import { itemsNamed } from '../castLines.ts';
 
 export interface ItemRef { guid: number; name: string }
 
@@ -115,9 +116,9 @@ export class ItemBuffLedger {
    * cast, now takes over and keeps its own). Matched by the item's name, as the line names it.
    */
   dropSpell(itemName: string, spellId: number): void {
-    const n = itemName.trim().toLowerCase();
     let changed = false;
-    for (const [k, r] of this.rows) if (r.spellId === spellId && r.name.toLowerCase() === n) { this.rows.delete(k); changed = true; }
+    const on = new Set<{ name: string }>(itemsNamed(itemName, [...this.rows.values()].filter((r) => r.spellId === spellId)));
+    for (const [k, r] of this.rows) if (on.has(r)) { this.rows.delete(k); changed = true; }
     if (changed) this.save();
   }
 

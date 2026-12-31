@@ -322,6 +322,17 @@ export class InventoryManager {
     // ManaStone.SetUiEffect (ACE ManaStone.cs:52) and recipes
     // (RecipeManager.cs:737) re-flag a held item's UiEffects.
     if (key === PropertyInt.UiEffects) { item.uiEffects = value; return true; }
+    // The rest of what ACCWeenieObject::OnStatUpdated @ 0058df20 keeps of an item. A GDL-family armor
+    // reduction tells the piece's new slots and coverage this way alone (BUG.tailored-slots-stale);
+    // ACE sends the whole object again.
+    switch (key) {
+      case PropertyInt.ItemType: item.itemType = value; return true;
+      case PropertyInt.ClothingPriority: item.clothingPriority = value; return true;
+      case PropertyInt.ValidLocations: item.validLocations = value; return true;
+      case PropertyInt.ItemUseable: item.usable = value; return true;
+      case PropertyInt.AmmoType: item.ammoType = value; return true;
+      case PropertyInt.CombatUse: item.combatUse = value; return true;
+    }
     // Its count, value or burden (BUG.agent-stack-burden-stale).
     return applyStackPropertyInt(item, key, value);
   }

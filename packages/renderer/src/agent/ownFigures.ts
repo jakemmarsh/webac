@@ -100,6 +100,25 @@ function spellsIn(d: FigureSource, key: number, auras: readonly AuraMod[]): { of
   return { off: [...top.values()], add: [...add.values()], listed };
 }
 
+/**
+ * The spells at work on an item: those its appraisal lists, or, from a server that lists none (the GDL family's appraisal
+ * has only the item's own spell book: ObjectMsgs.cpp IdentifyObject), its own spells whose figure the server marked as
+ * enchanted. BUG.gdl-item-spells-not-on: there every worn piece's own Impenetrability and Banes read as off, in Mag-Tools'
+ * mana list ("Not Active", no time left) and after an equip. On ACE a marked armor figure always comes with its spell
+ * listed (AppraiseInfo.AddEnchantments); a weapon figure your own aura is in says nothing of the weapon's spells.
+ */
+export function spellsOnItem(d: FigureSource): number[] {
+  const listed = d.activeSpellIds ?? [];
+  if (listed.length) return [...listed];
+  const byAura = new Set((d.auras ?? []).map((e) => ((e.statModType ?? 0) & E_INT ? AURA_INT[e.statModKey ?? -1] : AURA_FLOAT[e.statModKey ?? -1])));
+  return (d.spellIds ?? []).filter((id) => { const m = MODS.get(id); return !!m && marked(d, m.key) === true && !byAura.has(m.key); });
+}
+
+/** The appraisal with {@link spellsOnItem} as its active list (Mag-Tools' mana tracker). */
+export function withSpellsOnItem<T extends FigureSource>(d: T | undefined): T | undefined {
+  return d && !d.activeSpellIds?.length ? { ...d, activeSpellIds: spellsOnItem(d) } : d;
+}
+
 /** An inventory row's armor figures (AgentItem.ownArmor, spellArmor, protections) from its appraisal; the protections of an armor piece only. */
 export function ownArmorRow(d: FigureSource, piece: boolean): { ownArmor?: number | null; spellArmor?: number; protections?: Array<number | null> } {
   const al = ownFigure(d, ARMOR_LEVEL);

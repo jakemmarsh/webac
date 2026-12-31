@@ -162,6 +162,19 @@ describe('EnchantmentManager registry — add / remove / purge / vitae slot', ()
     expect(m.getRegistryEntries().some((e) => e.spellId === 0x8005)).toBe(true);
   });
 
+  it('both purges leave a worn item\'s permanent enchantment (duration -1: retail INVALID_TIME, ACE "item spells")', () => {
+    const m = new EnchantmentManager();
+    m.upsertRegistryEntry(attrBuff(AttributeId.Strength, 35, { spellId: 2, duration: -1 }));
+    m.upsertRegistryEntry(ench({ spellId: 3, duration: -1, statModType: Attribute | SingleStat | Additive, statModKey: AttributeId.Self, statModValue: -4 }));
+    m.upsertRegistryEntry(attrBuff(AttributeId.Coordination, 10, { spellId: 4, duration: 1800 }));
+    m.purgeBadRegistry();
+    expect(m.getAttributeModAdditive(AttributeId.Self)).toBe(-4);
+    m.purgeRegistry();
+    expect(m.getAttributeModAdditive(AttributeId.Strength)).toBe(35);
+    expect(m.getAttributeModAdditive(AttributeId.Self)).toBe(-4);
+    expect(m.getAttributeModAdditive(AttributeId.Coordination)).toBe(0);
+  });
+
   it('loadRegistry replaces the previous character\'s registry', () => {
     const m = new EnchantmentManager();
     m.upsertRegistryEntry(attrBuff(AttributeId.Strength, 10));

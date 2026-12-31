@@ -5,7 +5,7 @@
  * Message `ms` > 0 starts (or retimes) the beat; 0 stops it; BEAT_DONE says
  * the page has finished the last one (PacedBeat).
  */
-import { BEAT_DONE, PacedBeat } from './pacedBeat.js';
+import { BEAT_DONE, PacedBeat } from '@ac/network/PacedBeat.js';
 
 let beat: PacedBeat | null = null;
 self.onmessage = (e: MessageEvent<number>) => {

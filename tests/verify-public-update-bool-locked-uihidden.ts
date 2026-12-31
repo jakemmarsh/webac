@@ -1,65 +1,48 @@
 /**
- * FAITHFUL.364 — Apply PropertyBool.Locked + UiHidden broadcasts to the
- *  mirrored ServerObject.
+ * FAITHFUL.364 — PropertyBool.Locked + UiHidden broadcasts reach the mirrored ServerObject.
  *
- * Sibling of FAITHFUL.344 (Int — RadarBlipColor/PlayerKillerStatus/
- * UiEffects) and FAITHFUL.345 (InstanceID — Wielder). Pre-fix the
- * `onPublicUpdatePropertyBool` consumer only console.log'd these,
- * leaving the mirrored ServerObject's `isLocked` / `uiHidden` fields
- * frozen at their CreateObject-time values. Visible bugs:
- *
- *   PropertyBool.Locked — ACE Chest.cs:251, Door.cs:220, Lock.cs:275,310
- *     broadcast lock-state changes. Without applying these:
- *       - Locked door icon stays on the cursor after lockpicking unlocks
- *         the door
- *       - Chest interaction prompt continues to say "Locked" after a key
- *         unlocks it
- *   PropertyBool.UiHidden — ACE Hook.cs:259 broadcasts the homeowner's
- *     "show item on hook" toggle. Without applying these:
- *       - Hook display item remains visible even after the homeowner
- *         hides it (until the observer leaves + re-enters visual range)
+ * ACE broadcasts Locked from Chest.cs:251, Door.cs:220 and Lock.cs:275,310 and UiHidden from
+ * Hook.cs:259 (the homeowner's "show item on hook"); the mirror stayed at its CreateObject values.
+ * Drives the parser with ACE-shaped bytes into the shipped routing (it was a source-text pin until
+ * BUG.public-bool-iid-not-applied). Locked's Openable bit: verify-gdl-own-and-object-updates.ts.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { BinaryWriter, GameMessageOpcode } from '@ac/network';
+import { ObjectDescriptionFlag, PropertyBool } from '@ac/shared';
+import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
+import { applyPublicUpdatePropertyBool, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 
-const REPO = resolve(__dirname, '..');
-const MAIN = readFileSync(resolve(REPO, 'packages/renderer/src/main.ts'), 'utf8');
-const SOM = readFileSync(resolve(REPO, 'packages/renderer/src/world/ServerObjectManager.ts'), 'utf8');
+function broadcast(obj: ServerObject, key: number, value: boolean): void {
+  const h = new ServerMessageHandler();
+  h.setHandlers({ onPublicUpdatePropertyBool: (d) => { if (d.guid === obj.guid) applyPublicUpdatePropertyBool(obj, d.key, d.value as boolean); } });
+  const w = new BinaryWriter(16);
+  w.writeUInt8(1); w.writeUInt32(obj.guid); w.writeUInt32(key); w.writeUInt32(value ? 1 : 0);
+  h.handleMessage({ type: 'direct', opcode: GameMessageOpcode.PublicUpdatePropertyBool, payload: w.toBuffer() } as never);
+}
+const object = (): ServerObject => ({ guid: 0x7a9b4001, objectDescFlags: 0 }) as ServerObject;
 
 describe('PublicUpdatePropertyBool routes Locked + UiHidden (FAITHFUL.364)', () => {
-  it('handler updates obj.isLocked when key === PropertyBool.Locked', () => {
-    const block = MAIN.match(/onPublicUpdatePropertyBool:[\s\S]+?^      \},/m)?.[0] ?? '';
-    expect(block).toMatch(/case PropertyBool\.Locked/);
-    expect(block).toMatch(/obj\.isLocked\s*=\s*val/);
+  it('Locked sets and clears isLocked', () => {
+    const door = object();
+    broadcast(door, PropertyBool.Locked, true);
+    expect(door.isLocked).toBe(true);
+    broadcast(door, PropertyBool.Locked, false);
+    expect(door.isLocked).toBe(false);
   });
 
-  it('handler updates obj.uiHidden when key === PropertyBool.UiHidden', () => {
-    const block = MAIN.match(/onPublicUpdatePropertyBool:[\s\S]+?^      \},/m)?.[0] ?? '';
-    expect(block).toMatch(/case PropertyBool\.UiHidden/);
-    expect(block).toMatch(/obj\.uiHidden\s*=\s*val/);
+  it('UiHidden sets and clears uiHidden and its description bit', () => {
+    const item = object();
+    broadcast(item, PropertyBool.UiHidden, true);
+    expect(item.uiHidden).toBe(true);
+    expect(item.objectDescFlags).toBe(ObjectDescriptionFlag.UiHidden);
+    broadcast(item, PropertyBool.UiHidden, false);
+    expect(item.uiHidden).toBe(false);
+    expect(item.objectDescFlags).toBe(0);
   });
 
-  it('handler safely no-ops when the guid is unknown (obj is undefined)', () => {
-    const block = MAIN.match(/onPublicUpdatePropertyBool:[\s\S]+?^      \},/m)?.[0] ?? '';
-    expect(block).toMatch(/if \(obj\)/);
-  });
-
-  it('still logs the diagnostic line', () => {
-    const block = MAIN.match(/onPublicUpdatePropertyBool:[\s\S]+?^      \},/m)?.[0] ?? '';
-    expect(block).toContain('console.log(`[Property] PublicBool');
-  });
-
-  it('cites ACE emit sites for both keys', () => {
-    const block = MAIN.match(/onPublicUpdatePropertyBool:[\s\S]+?^      \},/m)?.[0] ?? '';
-    expect(block).toMatch(/Chest\.cs|Door\.cs|Lock\.cs/);
-    expect(block).toContain('Hook.cs');
-  });
-});
-
-describe('ServerObject declares the new optional bool mirror fields', () => {
-  it('isLocked + uiHidden declared on ServerObject interface', () => {
-    expect(SOM).toMatch(/isLocked\?:\s*boolean/);
-    expect(SOM).toMatch(/uiHidden\?:\s*boolean/);
+  it('a bool the description does not keep changes nothing', () => {
+    const item = object();
+    broadcast(item, PropertyBool.Attackable, true);
+    expect(item).toEqual(object());
   });
 });

@@ -58,6 +58,26 @@ export function routeObjectSubject(
 }
 
 /**
+ * Our own character's CreateObject, the parts read outside the connection-level path: its
+ * description flags (RECON.object-is-attackable-port), its use fields, and its monarch.
+ *
+ * BUG.own-monarch-lost-on-relog — retail keeps the monarch in the weenie description of every
+ * object, ours included, and the radar's allegiance shape compares the two (@ 0058c630). Only a
+ * live swear or break sends an InstanceID update for it (and the GDL family sends none), so after
+ * each login nobody was an allegiance member until this read it. A description without the field
+ * means no monarch.
+ */
+export function applySelfSubject(
+  data: { objectDescFlags?: number; monarchGuid?: number; itemType?: number; usable?: number; combatUse?: number },
+  player: { monarchGuid: number },
+  objects: { setPlayerDescFlags(flags: number): void; setPlayerUseDesc(d: { itemType?: number; usable?: number; combatUse?: number }): void } | null | undefined,
+): void {
+  player.monarchGuid = data.monarchGuid ?? 0;
+  objects?.setPlayerDescFlags(data.objectDescFlags ?? 0);
+  objects?.setPlayerUseDesc(data);
+}
+
+/**
  * RELEASE.gdle-untested-surfaces — a ServerSaysContainId (0x0022) that
  * arrives before its item's CreateObject. Retail's 0x0022 dispatch (the
  * 0x22 case of the game-event switch, decomp ~339868) asks CObjectMaint for

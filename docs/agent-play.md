@@ -973,10 +973,22 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     in a row that did nothing to two or more monsters within 4 m, or two that ended where the server made them (at any
     distance, one monster or several), and the routine steps 3 m aside before the next bolt. `ac_attack` with a wand steps
     for those two as well; a single cast and `ac_cast repeat` say which way to step.
+  - *A dead spot with no room for a step (2026-12-30, BUG.dead-spot-no-room-walk-out).* With every step refused or found
+    shut, a routine with no position held (navigation on or off) walks to open floor 5 to 20 m off and fights from there: back
+    the way it came, else the middle of a room about it, on the same floor, by a way with no drop, leap or locked door,
+    clear of portals, floors that hurt, sleeping monsters and spots found dead in the last 5 minutes. A Follow route's
+    leash bounds it. Three such walks with no bolt landing, then it casts on from where it stands.
   - *A monster on another floor, or one that never comes round the wall.* After 15 s with no line, and with navigation
     on, the routine walks to it by the doorways as `ac_walk_to line=true` does (60 m of way at most, no drops, two tries
     of 30 s; it breaks off for health under the heal mark or another attacker). Then it leaves the monster alone, and it
     no longer holds up loot; the moment a line opens it is fought.
+  - *`GuardWalkDistance`: a caster on guard may fetch its line (2026-12-31, off by default).* With navigation off the
+    routine never makes that walk. Set `GuardWalkDistance` to metres of way (20, say: round a dividing wall was 17; 60 at most) and indoors it may,
+    to a monster hitting, casting at or coming for it that it has had no line to for 10 s, with nothing else to fight. It walks back
+    to where it stood once nothing is left to fight or loot ("back to the place it guards" in the log). Not with a bow or
+    a sword, on a held position or under the heal mark; one walk a minute at one monster, two at most with no line
+    opened. A walk or a stop of your own drops the walk back. Two spots in one
+    dungeon cell have no doorway way between them (a big room is usually several cells, walls included).
   - *"You're too busy!" after a kit.* The kit landed; the attack task re-sent its attack during the bandaging and ACE
     refused that (Player_Melee: IsBusy). The attack task now sends no request while the client is busy with a use (its
     busy count, released by the server's UseDone). A `use` of a healing kit with no target goes on you (use-with-target
@@ -2092,6 +2104,10 @@ here, not having to hardcode behavior").
     items, food, potions and healing kits, ammunition for the launcher held (same AmmoType, goes in the ammunition
     slot). `keep=<regex>` keeps more; `match=<regex>` offers only those names; `dry_run=true` is the plan with nothing
     sold. The answer lists what was kept and why.
+  - *Each line has its own money (2026-12-31, BUG.agent-sell-pay-late).* ACE takes the goods first and sends the coins
+    and the purse total after, so a vendor's line could read "for 0 pyreals" and the next one hold both sums. A sale now
+    waits up to 2 s for its pay (none when it is there already). Pay still missing reads "(its pay has not reached your
+    purse yet)": look at the purse, don't sell again.
   - *Your own gear stays (2026-12-25, BUG.sell-all-sells-hand-equipped).* Two reasons, one shared rule
     (`format.ts bulkKeepReason`), each said in the answer, and `ac_sell item=` sells the thing anyway:
     1. `AgentItem.yours`: you wore or wielded it since this page loaded, or it is on the loaded routine's Items tab

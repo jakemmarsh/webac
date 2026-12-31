@@ -22,6 +22,7 @@
  * extension's executors/200.js rejected 121 times from the boot screen on).
  * Any other URL in the stack (our bundle, a blob: worker) keeps it ours.
  */
+import { WindowCap } from './WindowCap.js';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { BROWSER_ID_PATTERN } from './LoginTags.js';
 
@@ -139,7 +140,7 @@ export function clipMiddle(text: string, max: number): string {
 
 export class ErrorReporter {
   private readonly seen = new Map<string, number>();
-  private sent = 0;
+  private readonly cap = new WindowCap(MAX_REPORTS);
   private reports = 0;
   private extensionSent = false;
   private readonly outbox: TelemetryOutbox;
@@ -201,9 +202,8 @@ export class ErrorReporter {
     const key = `${kind}|${msg}|${source ?? ''}:${detail.line ?? ''}`;
     const prior = this.seen.get(key);
     if (prior !== undefined) { this.seen.set(key, prior + 1); return; }
-    if (this.sent >= MAX_REPORTS) return;
+    if (!this.cap.take(Date.now())) return;
     this.seen.set(key, 1);
-    this.sent++;
     const trace = this.safeTrace();
     const bid = this.opts.browserId;
     const body: ErrorReport = {

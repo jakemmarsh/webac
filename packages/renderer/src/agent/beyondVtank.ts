@@ -114,9 +114,17 @@ export function awayWord(from: ReadonlyArray<{ bearing: number }>): string | nul
  *     it by the doorways (up to 60 m, two tries, not off a held position), then leaves it alone until a line opens: one on
  *     another floor never comes (2026-12-24). A monster its bolts do nothing to, with an open line, gets a step aside when
  *     there is no other to fight; three in a row from one spot that do nothing to two or more monsters
- *     within 4 m get one at once (2026-12-27). VTank leaves a blocked monster for the pass and
+ *     within 4 m get one at once (2026-12-27); with no room for one, and no held position, it walks to open floor within
+ *     20 m (AgentApi.boltOpenPlace, 2026-12-30). VTank leaves a blocked monster for the pass and
  *     stands: "Arcanist fights" stood 50 s, silent, with a Dread Mu-miyah 4 m off running at him behind a wall (Mountain
  *     Keep, 2026-10-19 15:33Z). Off is VTank's way.
+ *   GuardWalkDistance (0, off; 2026-12-31): with navigation off (a guard in place) a caster walks nowhere by the doorways.
+ *     Set to metres (20, say; 60 at most), and with SeekLineOfFire on, it may walk for a line to a monster hitting,
+ *     casting at or coming for it: one it has had no line to for 10 s, with nothing else to fight, by a doorway way no longer than
+ *     this, no drop or locked door on it. It then walks back to where it stood once nothing is left to fight or loot.
+ *     Not for a sword or a bow, on a held position, with health or stamina under the heal mark, nor while you act; one
+ *     walk a minute at one monster, two at most while none opens a line. An agent's mage on guard left one alone behind
+ *     a dividing wall 4–7 m off, lap after lap, taking its hits.
  */
 export { BEYOND_MACRO_DEFAULTS };
 
