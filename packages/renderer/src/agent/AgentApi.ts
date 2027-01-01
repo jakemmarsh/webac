@@ -18,15 +18,17 @@
  * = yaw + 180° (tools/lib/cell-path.ts yawToward).
  */
 import { skillKey, spellLineName } from './spellFamilies.js';
-import { assessedText, type AssessedVitals } from './itemRecord.js';
+import { assessedText, sameExam, type AssessedVitals } from './itemRecord.js';
+import { gearSpellState, itemSpells } from './gearSpells.ts';
+import { useRequirementProblem } from './macro/itemUse.ts';
 import { pressOn } from './probeWalk.js';
-import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, clearCellSpot, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
+import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, clearCellSpot, portalGuard, portalStepThreat, serverWalkThreat, standSpot, type AvoidDisk } from './portalAvoid.js';
 import { HazardBook, HOTSPOT_STATE, STEP_OFF_CLEAR_M, hazardText, parseHarmLine, wayOut, zoneAt, type HarmLine, type HazardKind, type HazardObject, type HazardZone } from './hazards.ts';
 import { BODY_HEIGHT_M, LEG_FIRM_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightStop, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { wieldedWeapon } from './macro/wieldedWeapon.ts';
 import { ownArmorRow, ownFiguresText, spellsOnItem, type AuraMod } from './ownFigures.ts';
 import { gearKeeps, gearToAppraise, type SellGearInput } from './sellGear.ts';
-import { BUFF_LOW_S, buffTimeText, bulkKeepReason, compassPoint, filterInventory, heldBack, HELD_BACK_HINT, isJunk, isSellable, KEEP_TYPES, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
+import { BUFF_LOW_S, buffTimeText, bulkKeepReason, compassPoint, filterInventory, gearOffAdvice, gearOffRow, heldBack, HELD_BACK_HINT, isJunk, isSellable, KEEP_TYPES, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
 import { alLabel, BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, isArmorPiece, shieldRefusal, wearCompare, wearReplaces } from './gear.ts';
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
 import { kitExpectedGain, manaFromStamina, manaTransferWorth, rechargeFamilyOf, type RechargeFamily, type ServerFamily } from './macro/rechargePlan.ts';
@@ -74,7 +76,7 @@ import { BOLT_REACHED, CAST_OUTCOME, MANA_DRAINED, incomingCombat, itemsNamed, p
 import { UNNAMED_ITEM } from '../world/OpenContainerTracker.ts';
 import { parseOwnHitLine, ZeroHitRun, ZERO_HITS_TO_STOP, ZERO_HITS_TO_STOP_ATTACK } from './ownHitLine.ts';
 import type {
-  AgentChatKind, AgentChatLine, AgentDialog, AgentEvent, AgentTrade, AgentTracePoint, AgentVendor, AgentItem, AgentObject, AgentObjectKind, AgentObservation,
+  GearSpellsOff, AgentChatKind, AgentChatLine, AgentDialog, AgentEvent, AgentTrade, AgentTracePoint, AgentVendor, AgentItem, AgentObject, AgentObjectKind, AgentObservation,
   AgentPackSlots, AgentResult, AgentScreen, AgentSelf, AgentStatus, AgentSpell, AgentVitals, AgentWaitFilter,
 } from './types.ts';
 
@@ -229,6 +231,8 @@ export interface AgentHost {
   arrivalHeldMs?(): number | null;
   /** The era's /lifestone kills you instead of recalling you (AC1999, ClientEvents.cpp RECALL_LIFESTONE). Absent: it recalls. */
   lifestoneKills?(): boolean;
+  /** A charged mana stone used on yourself fills what you wear (ACE, GDLE). False on AC1999: its stones work on one item only (ManaStone.cpp DoUseWithResponse). Absent: it does. */
+  manaStoneOnSelf?(): boolean;
   objects(): Iterable<AgentHostObject>;
   /**
    * Objects held by a creature (a monster's bow, javelins, sword; wielderId set), which {@link objects} leaves out: a
@@ -824,6 +828,8 @@ export interface WalkOptions {
    * out of your sight was last seen ({@link AgentApi.fellowLastSeen}). The target names who it is for.
    */
   lastSeenAt?: { cell: number; x: number; y: number; z: number; name: string };
+  /** Walk to this spot, chosen clear of every portal, to act on `name` from it ({@link AgentApi.portalSafe}). */
+  standAt?: { cell: number; x: number; y: number; z: number; name: string };
   /**
    * A caster's (or archer's) walk: arrived only with an open line of fire to the target (AgentHost.lineOfFire) as well
    * as within `within`. Within it but walled off, the walk closes in LINE_STEP_M at a time (round the wall, as the
@@ -1452,6 +1458,8 @@ export interface LootOptions {
   onRefused?: (item: { guid: number; name: string }, why: string) => void;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
+  /** Internal: you stand where a portal by it isn't in the server's way to it ({@link AgentApi.portalSafe}). */
+  stood?: boolean;
 }
 
 export interface ObserveOptions {
@@ -1919,6 +1927,22 @@ export class AgentApi {
   private pendingLoss = new Map<number, { name: string; at: number; lost?: string; prefix?: string; attack?: true }>();
   /** When each corpse came into view (corpseAtLastSpot: a corpse that was lying there before is no new death). */
   private corpseSeenAt = new Map<number, number>();
+  /** When a corpse came into view (the host's clock), or undefined for one that was there when the client began looking. */
+  corpseAppearedAt(guid: number): number | undefined { return this.corpseSeenAt.get(guid >>> 0); }
+  /** Corpses whose loot was finished with nothing left to try: a corpse asked for by name, or "the nearest", is another while there is one. */
+  private lootedCorpses = new Set<number>();
+  /** How far off an unlooted corpse still goes before a nearer looted one of the same name (the reach of "the nearest corpse"). */
+  static readonly LOOTED_BEHIND_M = 40;
+  /**
+   * `near` (nearest first) with what an older one of a name must not stand in for put behind the rest: a looted corpse
+   * behind the others within {@link LOOTED_BEHIND_M}, and a creature in its death motion behind every live one (a
+   * name took the nearer dying one: "… is dead", with its namesake alive beside it).
+   */
+  private spentLast<T extends { guid: number; dist: number }>(near: T[]): T[] {
+    const behind = (o: T): number => (this.lootedCorpses.has(o.guid >>> 0) ? AgentApi.LOOTED_BEHIND_M : this.host.isDying(o.guid) ? 10_000 : 0);
+    if (!near.some((o) => behind(o) > 0)) return near;
+    return [...near].sort((a, b) => a.dist + behind(a) - b.dist - behind(b));
+  }
   /** A corpse this near where a monster was last seen (m, across; on its floor) is its own. */
   static readonly CORPSE_AT_SPOT_M = 3;
   /** Places (NPCs, vendors, portals, lifestones) by guid with their last-known landblock-local position. */
@@ -3121,6 +3145,7 @@ export class AgentApi {
     const item = /^The spell (.+) on (.+) has expired\.$/.exec(text);
     if (item) {
       const [, spell, on] = item;
+      if (this.wentOffWithMana(spell, on)) return;
       this.loadGearCasts();
       const cast = this.gearCasts.get(spell.toLowerCase());
       if (cast) { for (const n of [on, ...this.wornNamed(on).map((i) => i.name)]) cast.items.delete(n.toLowerCase()); if (!cast.items.size) this.gearCasts.delete(spell.toLowerCase()); this.saveGearCasts(); }
@@ -3132,6 +3157,7 @@ export class AgentApi {
     const own = /^(.+?) has expired\.$/.exec(text);
     if (own && !/ penalty$/.test(own[1])) {
       const name = own[1];
+      if (this.wentOffWithMana(name)) return;
       const helped = this.buffKinds.get(name.toLowerCase());
       const low = this.buffsLowText();
       if (helped === false) this.push('buff-expired', `${name} has worn off you (a harmful spell on you ended)`);
@@ -6350,19 +6376,21 @@ export class AgentApi {
    * its corpse lay 1.1 m off (Mountain Keep, 2026-10-17 08:14:41Z). Null when none.
    */
   private corpseAtLastSpot(g: number): { guid: number; dist: number; bearing: number } | null {
+    // Of several there, the last to come: one that fell on the same spot a moment before is its namesake's.
+    let best: { guid: number; dist: number; bearing: number; seenAt: number } | null = null;
     const m = this.monsterSeen.get(g >>> 0);
     const me = this.me();
     if (!m || !me) return null;
     const at = toGlobal(m.cell, m.x, m.y);
     for (const o of this.host.objects()) {
-      if (!o.cell || o.wielderId || o.containerId || o.name !== `Corpse of ${m.name}`) continue;
+      if (!o.cell || o.wielderId || o.containerId || (o.name !== `Corpse of ${m.name}` && o.name !== `Treasure of ${m.name}`)) continue;
       const seenAt = this.corpseSeenAt.get(o.guid >>> 0);
       if (seenAt === undefined || seenAt < m.at - 2000) continue;
       const c = toGlobal(o.cell, o.x, o.y);
       if (Math.hypot(c.x - at.x, c.y - at.y) > AgentApi.CORPSE_AT_SPOT_M || Math.abs(o.z - m.z) >= AgentApi.FLOOR_APART_M) continue;
-      return { guid: o.guid >>> 0, dist: Math.hypot(c.x - me.g.x, c.y - me.g.y), bearing: bearing(me.g, c) };
+      if (!best || seenAt > best.seenAt) best = { guid: o.guid >>> 0, dist: Math.hypot(c.x - me.g.x, c.y - me.g.y), bearing: bearing(me.g, c), seenAt };
     }
-    return null;
+    return best && { guid: best.guid, dist: best.dist, bearing: best.bearing };
   }
 
   /** A walk after a monster out of your sight gives up after this long (ms), its waits for a fellow included. */
@@ -6876,7 +6904,7 @@ export class AgentApi {
         return g ? { casterGap: g } : {};
       })(),
       ...(() => { const g = this.gearManaLow(); return g ? { gearManaLow: g } : {}; })(),
-      ...(() => { const m = this.gearManaOut(); const st = m.length ? this.manaStonesText() : null; return m.length ? { gearManaOut: m, ...(st ? { manaStones: st } : {}) } : {}; })(),
+      ...(() => { const m = this.gearManaOut(); const st = m.length ? this.manaStonesText() : null; return m.length ? { gearManaOut: m, ...(this.refillWakes ? { gearRefillWakes: true } : {}), ...(st ? { manaStones: st } : {}) } : {}; })(),
       ...(() => { const p = this.routine.loadedProfile; const m = p ? routineSuppliesMissing(p, this.hostInventory()) : null; return m ? { routineSupplies: m } : {}; })(),
       ...(() => { const s = this.suppliesNow(); return s.length ? { supplies: s } : {}; })(),
       ...(() => { const u = this.attackersUnplaced(); return u.length ? { attackersUnplaced: u } : {}; })(),
@@ -6921,6 +6949,10 @@ export class AgentApi {
   private drainsWorn(item: number, target: number): AgentResult | null {
     const inv = this.inventory();
     const stone = inv.find((x) => x.guid >>> 0 === item >>> 0);
+    // The AC1999 server ends a stone used on yourself with nothing done and no word (ManaStone.cpp DoUseWithResponse).
+    if (stone?.manaStone && target >>> 0 === (this.selfNow()?.guid ?? -1) >>> 0 && !this.stoneOnSelf()) {
+      return { ok: false, message: `${stone.name} not used on yourself: on this world a mana stone works on one item at a time (ac_use_on the charged stone with target= the worn item)` };
+    }
     if (!stone?.manaStone || stone.manaStone.charged) return null;
     const worn = inv.find((x) => x.guid >>> 0 === target >>> 0 && x.where === 'equipped');
     if (!worn) return null;
@@ -6952,7 +6984,7 @@ export class AgentApi {
       if (!d) return { ...it, ...marks };
       const al = d.int[28];
       const reqs = this.wieldRequirements(d.int);
-      const mana = d.int[108] !== undefined && d.int[108] > 0 ? { mana: { cur: d.int[107] ?? 0, max: d.int[108] } } : {};
+      const mana = d.int[108] !== undefined && d.int[108] > 0 ? { mana: { cur: d.int[107] ?? 0, max: d.int[108] }, ...(it.where === 'equipped' && this.manaOut.has(it.guid >>> 0) ? { spellsOff: true } : {}) } : {};
       // A failed appraisal (AgentAppraisal.failed) describes nothing it lacks: not "appraised", so no "no armor level".
       const state = d.failed && al === undefined ? { appraisalFailed: true } : { appraised: true };
       return { ...it, ...state, ...(al !== undefined ? { armorLevel: al, ...ownArmorRow(d, isArmorPiece(it)) } : {}), ...(reqs.length ? { wieldReqs: reqs } : {}), ...mana, ...marks };
@@ -7003,7 +7035,7 @@ export class AgentApi {
         const at = new Map(want.map((g) => [g, this.host.appraisalData!(g)]));
         for (const g of want) { this.bulkAsked.set(g, (this.bulkAsked.get(g) ?? 0) + 1); this.host.appraise(g, true); }
         // Answered: a record that is new, or (a host that keeps one object) readable now.
-        const waiting = (): number[] => want.filter((g) => { const d = this.host.appraisalData!(g); return !d || (d === at.get(g) && !!d.failed); });
+        const waiting = (): number[] => want.filter((g) => { const d = this.host.appraisalData!(g); return !d || (sameExam(d, at.get(g)) && !!d.failed); });
         while ((waiting().length || stale()) && this.host.now() < end) await sleep(100);
         for (const g of waiting()) if (!this.host.appraisalData(g)) this.bulkAsked.set(g, AgentApi.BULK_APPRAISE_TRIES);
         if (this.host.now() >= end) break;
@@ -7311,7 +7343,7 @@ export class AgentApi {
     if (where !== 'inventory') {
       // As far as the server keeps us updated (3 × 3 landblocks): "walk_to Claude Arcanist" with them 212 m off
       // found nothing at 200 m, 2026-10-10.
-      const near = bestNameMatch(name, this.nearby(600), (o) => o.name, (o, sc) => this.worldScore(name, o.name, o.kind, sc, opts, !!o.pet));
+      const near = bestNameMatch(name, this.spentLast(this.nearby(600)), (o) => o.name, (o, sc) => this.worldScore(name, o.name, o.kind, sc, opts, !!o.pet));
       if (near) world = { guid: near.item.guid, score: near.score };
       // Remembered places: those in this landblock first (the dungeon you're in), then the rest. "use Surface" in Holtburg
       // Dungeon took Dungeon Fern's remembered exit #701b300b over Holtburg Dungeon's own (2026-10-12).
@@ -8329,7 +8361,9 @@ export class AgentApi {
       if (wait > 0) await sleep(wait + AgentApi.PORTAL_COOLDOWN_MARGIN_MS);
     }
     if (isPortal) this.portalUsing = { guid: g >>> 0, why: opts.why ?? null };
-    const approach = await this.approachWithin(g, 2.5, AgentApi.USE_APPROACH_MS, flee, 'use');
+    const safe = isPortal || !this.portalIn(g, 'use') ? null : await this.portalSafeFor(g, 'use', 'ac_use', flee);
+    if (safe && !safe.ok) return { ok: false, message: `couldn't use ${name}: ${safe.message}${this.dialogNote()}` };
+    const approach = safe ? null : await this.approachWithin(g, 2.5, AgentApi.USE_APPROACH_MS, flee, 'use');
     // A portal that took you while the walk to it was still going is a use that worked: the walk then found its goal
     // "outside this dungeon" and the reply read as a failure after the port (Bulwark, the Town Network and Lytelthorpe
     // portals, 2026-10-16 04:48).
@@ -8513,6 +8547,11 @@ export class AgentApi {
   }
 
   private async useNow(g: number, name: string, opts: { flee?: boolean }, target0: AgentHostObject | null, began: { seq: number; cell: number; at?: number }): Promise<AgentResult> {
+    // The last look before it goes out, wherever the walk up to it ended (portalSafe).
+    if (this.serverWalkPortal(g, 'use')) {
+      const safe = await this.portalSafeFor(g, 'use', 'ac_use', opts.flee);
+      if (safe && !safe.ok) return { ok: false, message: `couldn't use ${name}: ${safe.message}` };
+    }
     const since = this.seqN;
     const weN = this.weenieErrorN;
     const doneN = this.useDoneN;
@@ -9014,7 +9053,9 @@ export class AgentApi {
     // first when that walk can't make it or a wall is in its line, as ac_use does (approach; ownWalkFirst).
     let fromHere = '';
     if (t >>> 0 !== (this.selfNow()?.guid ?? -1) >>> 0 && !this.host.carriedGuids().has(t)) {
-      const a = await this.approachWithin(t, 2.5, AgentApi.USE_APPROACH_MS);
+      const safe = this.portalIn(t, 'act') ? await this.portalSafeFor(t, 'act', 'ac_use_on') : null;
+      if (safe && !safe.ok) return { ok: false, message: `${itemName} not used on ${targetName}: ${safe.message}${this.dialogNote()}` };
+      const a = safe ? null : await this.approachWithin(t, 2.5, AgentApi.USE_APPROACH_MS);
       if (a && !a.ok) return { ok: false, message: `${itemName} not used on ${targetName}: couldn't reach ${targetName}: ${a.message}${this.dialogNote()}` };
       if (a?.usedFromHere) fromHere = `\n  (${a.message})`;
     }
@@ -9049,11 +9090,16 @@ export class AgentApi {
   }
 
   private async useOnSend(i: number, t: number, itemName: string, targetName: string): Promise<AgentResult> {
+    if (this.serverWalkPortal(t, 'act')) {
+      const safe = await this.portalSafeFor(t, 'act', 'ac_use_on');
+      if (safe && !safe.ok) return { ok: false, message: `${itemName} not used on ${targetName}: ${safe.message}` };
+    }
     const since = this.seqN;
     const weN = this.weenieErrorN;
     const doneN = this.useDoneN;
     // The target's mana before this, off its last examination (manaPouredLine).
     const manaBefore = this.appraisalOf(t)?.int[107];
+    const sentAt = this.host.now();
     const mark = this.useMark();
     if (!this.useItemWith(i, t)) {
       const said = this.replyLines(since);
@@ -9085,8 +9131,8 @@ export class AgentApi {
     }
     const gaveUp = this.serverWalkGaveUpNote(out, weN, t, targetName);
     if (gaveUp) return { ok: false, message: [`${head}:`, ...out.map((l) => `  ${l}`), `  ${gaveUp.replace(/use it again/, `use ${itemName} on it again`)}`].join('\n') };
-    this.lookAfterMana(i, t, out);
-    const poured = await this.manaPouredLine(t, out, manaBefore);
+    const exams = this.lookAfterMana(i, t, out);
+    const poured = exams ? await this.selfPouredLine(exams, sentAt) : await this.manaPouredLine(t, out, manaBefore, sentAt);
     // An empty mana stone used on an item with no mana (ACE ManaStone: ItemCurMana null, the target's 0): the stone was
     // empty, not the item short. Said, with how one is charged.
     const src = this.inventory().find((x) => x.guid === i);
@@ -9401,6 +9447,160 @@ export class AgentApi {
     return this.serverWalkTooFar(o) || this.straightStopsShort(o, within);
   }
 
+  /** The server's walk to what an action names ends this far (m) from it at the least when nothing says its use radius (ACE Player_Move.cs: UseRadius ?? 0.6). */
+  static readonly SERVER_STOP_UNKNOWN_M = 0.6;
+  /** ACE takes this much (m) off the use radius in magic stance (Player_Move.cs CreateMoveToChain). */
+  static readonly MAGIC_REACH_LESS_M = 0.2;
+  /** How near (m, centre to centre) the melee walk of GDLE and the AC1999 server ends: their AttackEventData reach of 1 m, less 0.5. */
+  static readonly GDLE_MELEE_STOP_M = 0.5;
+
+  /**
+   * What the server walks you to for an action on `guid`, and how near (m, centre to centre) that walk ends: the object
+   * itself, or the container out in the world it lies in. Null for what it walks you to nowhere (yours, you) and for a
+   * portal, which an action on it is meant to enter.
+   */
+  private serverWalkTo(guid: number, how: 'use' | 'act' | 'melee'): { o: AgentHostObject; g: { x: number; y: number }; stop: number } | null {
+    const at = this.host.object(guid), me = this.me();
+    const o = at && !at.cell && at.containerId ? this.host.object(at.containerId) : at;
+    if (!o?.cell || !me || o.wielderId || o.guid >>> 0 === me.s.guid >>> 0 || classify(o, false) === 'portal') return null;
+    const g = toGlobal(o.cell, o.x, o.y);
+    const d = Math.hypot(g.x - me.g.x, g.y - me.g.y);
+    const r = this.host.useRange?.(o.guid) ?? null;
+    // The two bodies' radii: what the server's cylinder distance leaves out of the distance between the middles.
+    const bodies = r && Math.abs(o.z - me.s.z) < BODY_HEIGHT_M ? Math.max(0, d - r.distance) : 0;
+    if (how === 'melee') return { o, g, stop: bodies + AgentApi.GDLE_MELEE_STOP_M };
+    const gdle = this.host.fallServer?.() === 'gdle';
+    const radius = r ? (how === 'act' && gdle ? Math.min(r.radius, AgentApi.GDLE_ACT_REACH_M) : r.radius) : AgentApi.SERVER_STOP_UNKNOWN_M;
+    return { o, g, stop: bodies + Math.max(0, radius - (!gdle && me.s.combatMode === 'magic' ? AgentApi.MAGIC_REACH_LESS_M : 0)) };
+  }
+
+  /** The portal the server's straight walk to `guid` would take you into from where you stand (portalAvoid.serverWalkThreat); null: none, or no walk. */
+  private serverWalkPortal(guid: number, how: 'use' | 'act' | 'melee'): { guid: number; label: string; x: number; y: number } | null {
+    const to = this.serverWalkTo(guid, how), me = this.me();
+    if (!to || !me) return null;
+    return this.serverLinePortal({ x: me.g.x, y: me.g.y, z: me.s.z }, to, this.portalDisks(me.g, { touch: true }));
+  }
+
+  /**
+   * The same from `from`. A line a wall stops before the server's walk is done is no line: the body slides on along the
+   * wall, wherever that leads (past the jamb of a Town Network alcove and into its portal), so a portal by such a line
+   * counts too. A body on a clear line needs no probe: only one with a portal by it is probed.
+   */
+  private serverLinePortal<D extends AvoidDisk>(from: NavPoint, to: { o: AgentHostObject; g: { x: number; y: number }; stop: number }, disks: readonly D[]): D | null {
+    const hit = serverWalkThreat(from, to.g, to.stop, disks);
+    if (hit) return hit.disk;
+    const by = serverWalkThreat(from, to.g, to.stop, disks.map((d) => ({ ...d, r: d.r + AgentApi.SLIDE_BY_M, of: d })));
+    if (!by) return null;
+    // Where the walk is to end: a body that came anywhere else was turned off the line.
+    const t = 1 - to.stop / Math.hypot(to.g.x - from.x, to.g.y - from.y);
+    const last = { x: from.x + (to.g.x - from.x) * t, y: from.y + (to.g.y - from.y) * t };
+    const end = this.rawProbe()?.(from, last);
+    return end === undefined || (end && Math.hypot(end.x - last.x, end.y - last.y) <= AgentApi.LINE_TURNED_M) ? null : by.disk.of;
+  }
+  /** Ended this far (m) from where the server's line ends, a body was turned off it by a wall. */
+  static readonly LINE_TURNED_M = 0.3;
+  /** A portal this near the server's line (m past where a body meets it) is in reach of a body a wall turns off that line. */
+  static readonly SLIDE_BY_M = 1.5;
+
+  /** A portal so near `guid` that a walk to it ends outside the portal instead (walkTo's goal), while the action would make such a walk (ownWalkFirst). */
+  private portalBesideTarget(guid: number, how: 'use' | 'act'): { guid: number; label: string; x: number; y: number } | null {
+    const to = this.serverWalkTo(guid, how), me = this.me();
+    if (!to || !me || this.released(to.o)) return null;
+    if (Math.hypot(to.g.x - me.g.x, to.g.y - me.g.y) > AgentApi.STAND_LOOK_M) return null;
+    const keep = 2 + (this.host.objectReach?.(to.o.guid) ?? 0) + AgentApi.PORTAL_GOAL_MARGIN_M;
+    const by = this.portalDisks(to.g).find((p) => Math.abs(p.z - to.o.z) <= 3 && Math.hypot(p.x - to.g.x, p.y - to.g.y) < p.r + keep);
+    return by && (this.planRoute(to.g, to.o).length || this.ownWalkFirst(to.o, 2, how)) ? by : null;
+  }
+  /** A portal an action on `guid` has to mind first (portalSafe): in the server's way to it from here, or by it with a walk to make. */
+  private portalIn(guid: number, how: 'use' | 'act'): { guid: number; label: string; x: number; y: number } | null {
+    return this.serverWalkPortal(guid, how) ?? this.portalBesideTarget(guid, how);
+  }
+  /** Spots to stand are judged for objects this near (m): the collision round one farther off may not be loaded. */
+  static readonly STAND_LOOK_M = 80;
+  /** The floor of a stand spot is within this much (m) of the object's own. */
+  static readonly STAND_FLOOR_M = 1.5;
+  /** A walk to a stand spot ends this near it (m). */
+  static readonly STAND_WITHIN_M = 0.3;
+  /** Walks to a stand spot an action makes before it gives up. */
+  static readonly STAND_TRIES = 2;
+
+  /** Where to stand to act on `guid` with a portal by it (portalAvoid.standSpot), none within 1.5 m of `not`; null: nowhere. */
+  private standFor(guid: number, how: 'use' | 'act', not: ReadonlyArray<{ x: number; y: number }>): { cell: number; x: number; y: number; z: number; name: string } | null {
+    const to = this.serverWalkTo(guid, how), me = this.me();
+    if (!to || !me) return null;
+    const { o, g, stop } = to;
+    const probe = this.rawProbe(), reach = this.host.objectReach?.(o.guid) ?? 0;
+    const floorAt = (p: NavPoint): number | null => (this.host.navFloor ? this.host.navFloor(p.x, p.y, p.z + AgentApi.STAND_FLOOR_M) : p.z);
+    const touch = this.portalDisks(g, { touch: true });
+    // A whole body fits there: one walking in from a step behind it (from the object, or from where you are) gets to it.
+    const stands = (p: NavPoint, away: { x: number; y: number }): boolean => !probe || [{ x: p.x - away.x, y: p.y - away.y }, { x: me.g.x - p.x, y: me.g.y - p.y }].some((v) => {
+      const l = Math.hypot(v.x, v.y);
+      if (l < 1) return true;
+      const end = probe({ x: p.x + (v.x / l) * 0.8, y: p.y + (v.y / l) * 0.8, z: p.z }, p);
+      return !!end && Math.hypot(end.x - p.x, end.y - p.y) < 0.1;
+    });
+    // On its side of every wall: a body walks from there up to it, or to what it stands behind (a counter). Else, any spot
+    // the server reaches it from with no walk (it asks for no line of sight): round the jamb of the alcove it lies in.
+    const fits = (sameSide: boolean) => (p: NavPoint): boolean => {
+      if (not.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 1.5)) return false;
+      const z = floorAt(p), d = Math.hypot(p.x - g.x, p.y - g.y);
+      if (z === null || Math.abs(z - o.z) > AgentApi.STAND_FLOOR_M) return false;
+      if (!stands({ x: p.x, y: p.y, z }, g)) return false;
+      if (!sameSide) return d <= stop;
+      if (this.serverLinePortal({ x: p.x, y: p.y, z }, to, touch)) return false;
+      const end = probe?.({ x: p.x, y: p.y, z }, g);
+      return end === undefined || (!!end && Math.hypot(end.x - g.x, end.y - g.y) <= Math.min(1.6, 0.6 * d) + reach);
+    };
+    const spot = (sameSide: boolean): NavPoint | null => standSpot({ x: g.x, y: g.y, z: o.z }, stop, me.g, this.portalDisks(g), touch, fits(sameSide));
+    const p = spot(true) ?? spot(false);
+    if (!p) return null;
+    const z = floorAt(p) ?? o.z;
+    const cell = (o.cell! & 0xffff) >= 0x100 ? this.storeyCellNear(p, z)?.cell ?? o.cell! : o.cell!;
+    const at = toGlobal(cell, 0, 0);
+    return { cell, x: p.x - at.x, y: p.y - at.y, z, name: o.name };
+  }
+
+  /** Why an action on `guid` isn't sent: the server's walk to it goes through `p`, and nowhere to do it from is clear of it. */
+  private portalHeldText(guid: number, p: { guid: number; label: string; x: number; y: number }): string {
+    const to = this.serverWalkTo(guid, 'use'), me = this.me();
+    const by = to ? `${to.o.name} #${(to.o.guid >>> 0).toString(16)} is ${Math.hypot(to.g.x - p.x, to.g.y - p.y).toFixed(1)} m from` : 'it is by';
+    const off = me ? `, ${Math.hypot(p.x - me.g.x, p.y - me.g.y).toFixed(1)} m ${compassPoint(bearing(me.g, p))} of you` : '';
+    return `nothing was sent: ${by} ${p.label} #${(p.guid >>> 0).toString(16)} (a portal${off}), the server walks you in a straight line to what you act on, and there is nowhere to stand in reach of it from which that line stays out of the portal (touching a portal takes you through it). Another way to it, or someone on its side of the portal, is needed; ac_use the portal only if you mean to go through`;
+  }
+
+  /**
+   * Before an action the server would walk you to `guid` for (a use, a loot, a pick-up, a give, a use-with-target), with a
+   * portal on that walk's line or by the object: walk to a spot in its reach and clear of the portal first (standFor), so
+   * the server has no walk to make, or a clear one. Null when no portal is in it: the action goes as it always did. `ok`:
+   * you stand where it can be sent. Not ok: nothing may be sent, and why. `walk` bounds the walk as the action bounds its own.
+   */
+  private async portalSafe(guid: number, how: 'use' | 'act', walk: (go: () => Promise<AgentResult>) => Promise<AgentResult & { attacked?: boolean } | null>, flee = false): Promise<(AgentResult & { attacked?: boolean }) | null> {
+    const tried: Array<{ x: number; y: number }> = [];
+    let by = this.portalIn(guid, how);
+    if (!by) return null;
+    // In the server's reach already, if only just (serverReach keeps a margin, and an own walk would set off for it): it goes from here.
+    const to = this.serverWalkTo(guid, how), me = this.me();
+    if (to && me && Math.hypot(to.g.x - me.g.x, to.g.y - me.g.y) <= to.stop) return { ok: true, message: '' };
+    let last: (AgentResult & { attacked?: boolean }) | null = null;
+    while (by && tried.length < AgentApi.STAND_TRIES) {
+      const at = this.standFor(guid, how, tried);
+      if (!at) break;
+      const g = toGlobal(at.cell, at.x, at.y);
+      tried.push(g);
+      this.trace(`action: ${by.label} #${by.guid.toString(16)} is in the server's way to #${guid.toString(16)}; standing at (${g.x.toFixed(1)}, ${g.y.toFixed(1)}) for it first`);
+      last = await walk(() => this.walkTo(guid, { standAt: at, timeoutMs: AgentApi.WALK_MAX_MS, quietDone: true, ...(flee ? { flee: true } : AgentApi.ACTION_WALK) }));
+      if (last && !last.ok && !AgentApi.WALK_FELL_SHORT.test(last.message)) return last;
+      by = this.serverWalkPortal(guid, how) ?? (last?.ok === false ? this.portalBesideTarget(guid, how) : null);
+    }
+    if (!by) return { ok: true, message: '' };
+    return last && !last.ok ? last : { ok: false, message: this.portalHeldText(guid, by) };
+  }
+
+  /** portalSafe with an action's usual walking time (walkWithin). */
+  private portalSafeFor(guid: number, how: 'use' | 'act', what: string, flee = false): Promise<(AgentResult & { attacked?: boolean }) | null> {
+    return this.portalSafe(guid, how, (go) => this.walkWithin(go(), guid, this.actionWalkMs(this.host.object(guid)), what), flee);
+  }
+
   /**
    * When a use's answer is the server giving up on its walk there (WeenieError YouHaveMovedTooFar since WeenieError
    * number `weN`, or its line "You have moved too far!"): said plainly, with what to do. Null otherwise. A lifestone's
@@ -9656,6 +9856,9 @@ export class AgentApi {
     const since = this.seqN;
     const errMark = this.weenieErrorN;
     const before = this.allegiance();
+    // The server walks you to them for it (ACE Player_Allegiance.cs HandleActionSwearAllegiance: CreateMoveToChain).
+    const safe = this.portalIn(g, 'act') ? await this.portalSafeFor(g, 'act', 'the oath') : null;
+    if (safe && !safe.ok) return { ok: false, message: `did not ask ${name}: ${safe.message}` };
     const err = this.host.swearAllegiance();
     if (err) return { ok: false, message: err };
     // The server's refusal in any era's wording (socialRefusal.ts; it caught only declined / refuse / cannot / not
@@ -9723,6 +9926,9 @@ export class AgentApi {
     if (me && (t >>> 0) === (me.guid >>> 0) && me.combatMode !== 'peace' && this.isHealingKit(i) && this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) === false) {
       return { ok: false, message: `${this.nameOf(i)} not used: on this world a kit's bandaging can only be done out of a combat stance (your ${me.combatMode} stance has no such motion, and the server would end the use in silence after 15 s). Go to peace mode first` };
     }
+    // This call can't wait for a walk: a target the server would walk you to through a portal is left alone.
+    const by = this.serverWalkPortal(t, 'act');
+    if (by) return { ok: false, message: `${this.nameOf(i)} not used on ${this.nameOf(t)}: ${this.portalHeldText(t, by)}` };
     return this.useItemWith(i, t)
       ? { ok: true, message: `using ${this.nameOf(i)} on ${this.nameOf(t)}` }
       : { ok: false, message: 'use-with refused' };
@@ -9764,6 +9970,10 @@ export class AgentApi {
     // A kit on yourself in a stance with no bandaging motion (the AC1999 table): peace first (peaceForKit).
     const peace = !plain && t !== null ? await this.peaceForKit(i, t, `${what} not used`) : null;
     if (peace && 'ok' in peace) return peace;
+    if (!plain && this.serverWalkPortal(t!, 'act')) {
+      const safe = await this.portalSafeFor(t!, 'act', 'the use');
+      if (safe && !safe.ok) return { ok: false, message: `${what} not used: ${safe.message}` };
+    }
     const sent = plain ? this.host.use(i) : this.useItemWith(i, t!);
     if (!sent) return { ok: false, message: `${what} not used: your client refused to send it (another use or item move of yours is still waiting for the server)` };
     const end = this.host.now() + AgentApi.RESUME_ATTACK_WAIT_MS;
@@ -10580,6 +10790,8 @@ export class AgentApi {
     if (s.dead || this.host.screen() !== 'world' || now - this.supplyLookAt < AgentApi.SUPPLY_LOOK_MS) return;
     this.readScope(() => {
       this.lookAtSupplies(true);
+      // A worn piece whose spells went off is told while the agent waits too, not only at its next observe.
+      this.gearSpellsWatch();
       const hand = wieldedWeapon(this.hostInventory());
       if (hand) this.handWeapon = { guid: hand.item.guid, name: hand.item.name, goneAt: null, said: false };
       else if (this.handWeapon && !this.handWeapon.said) {
@@ -11783,7 +11995,9 @@ export class AgentApi {
     // The server walks you to it in a straight line: round a wall, or farther than its 15 s walk covers, the planner's
     // way first (as ac_use does; ownWalkFirst).
     const lying = this.host.object(g);
-    if (lying && this.ownWalkFirst(lying, 1.5)) {
+    const safe = this.portalIn(g, 'act') ? await this.portalSafeFor(g, 'act', 'the pick-up') : null;
+    if (safe && !safe.ok) return { ok: false, ...(safe.attacked ? { attacked: true } : {}), message: `${name} not picked up: ${safe.message}` };
+    if (!safe && lying && this.ownWalkFirst(lying, 1.5)) {
       // Held to a use's walking time (walkWithin): an unbounded walk outlived the tool's call.
       const w = this.orFromHere(g, await this.walkWithin(this.walkTo(g, { within: 1.5, ...AgentApi.ACTION_WALK }), g, this.actionWalkMs(lying), 'the pick-up'), 'act');
       if (!w.ok) return { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` };
@@ -11795,6 +12009,10 @@ export class AgentApi {
 
   private async pickUpNow(g: number, name: string): Promise<AgentResult> {
     for (let w = 0; w < 50 && this.host.busy(); w++) await sleep(200);
+    if (this.serverWalkPortal(g, 'act')) {
+      const safe = await this.portalSafeFor(g, 'act', 'the pick-up');
+      if (safe && !safe.ok) return { ok: false, message: `${name} not picked up: ${safe.message}` };
+    }
     const since = this.seqN;
     // Stacks before the pick-up: PlaceInBackpack auto-merges onto a stack of the same thing (ItemHolder::AttemptAutoMerge),
     // and then the picked guid never reaches the pack (ACE merges it and removes it, InventoryRemoveObject): 20 Practice
@@ -12070,7 +12288,9 @@ export class AgentApi {
       walkLeft -= this.host.now() - from;
       return r;
     };
-    const walked = await walkFor(() => this.approach(t, 2.5));
+    const safe = this.portalIn(t, 'act') ? await this.portalSafe(t, 'act', walkFor) : null;
+    if (safe && !safe.ok) return { ok: false, ...(safe.attacked ? { attacked: true } : {}), message: `not given: ${safe.message}` };
+    const walked = safe ? null : await walkFor(() => this.approach(t, 2.5));
     const approach = walked && this.orFromHere(t, walked, 'act');
     if (approach && !approach.ok) return { ok: false, ...(approach.attacked ? { attacked: true } : {}), message: `couldn't reach ${who}: ${approach.message}` };
     const inv = this.hostInventory().find((x) => x.guid === i);
@@ -12105,7 +12325,7 @@ export class AgentApi {
       // Nor has it any within its reach of them (serverReach: a Sentry up on a wall walk), so none is made here then.
       const reach = this.host.objectReach?.(t) ?? 0;
       const gap = this.distanceTo(t);
-      if (gap !== null && gap > AgentApi.GIVE_BESIDE_M + reach && (cancelRetried || !this.serverReach(t, 'act'))) {
+      if (gap !== null && !safe && gap > AgentApi.GIVE_BESIDE_M + reach && (cancelRetried || !this.serverReach(t, 'act'))) {
         const w = (await walkFor(() => this.walkTo(t, { within: AgentApi.GIVE_STAND_M, ...AgentApi.ACTION_WALK })))!;
         const after = this.distanceTo(t);
         if (!w.ok && (after === null || after > 3 + reach) && !this.orFromHere(t, w, 'act').ok) return { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't get beside ${who}: ${w.message}` };
@@ -12114,6 +12334,10 @@ export class AgentApi {
       // make) is answered within ACE's 15 s; never past the give's own time, less its answer's.
       const busyUntil = Math.min(this.host.now() + AgentApi.GIVE_ANSWER_MS, end - answerReserve);
       while (this.host.busy() && this.host.now() < busyUntil) await sleep(200);
+      if (this.serverWalkPortal(t, 'act')) {
+        const again = await this.portalSafe(t, 'act', walkFor);
+        if (again && !again.ok) return { ok: false, ...(again.attacked ? { attacked: true } : {}), message: `not given: ${again.message}` };
+      }
       const since = this.seqN;
       if (!this.host.give(t, g, n)) {
         const said = this.eventsSince(since).filter((e) => e.type === 'chat' && !e.plugin).map(text);
@@ -12255,9 +12479,9 @@ export class AgentApi {
     const at = now.find((i) => i.guid === g);
     const off = inv.filter((i) => before.has(i.guid) && !now.some((x) => x.guid === i.guid && x.where === 'equipped'));
     const where = at?.mask ? slotText(at.mask) : '';
-    // A wield is what turns an item's spells back on after its mana ran out (TryEquipObjectWithNetworking).
-    this.manaOut.delete(g >>> 0);
     const spells = await this.itemSpellsLine(g, it);
+    // A wield is what turns an item's spells back on after its mana ran out.
+    this.rewielded(g);
     const swap = equipSwapText(g, rowsBefore, this.inventory());
     return { ok: true, message: r.message.replace(`equipped ${name}`, `equipped ${name}${where ? ` (${where})` : ''}${off.length ? `, taking off ${off.map((o) => `${o.name} #${o.guid.toString(16)}`).join(', ')} into your pack` : ''}`) + (swap ? `\n  ${swap}` : '') + this.pairSwapNote(at?.mask ?? 0, off, now) + this.bareAfterEquip(off, wornAt, now) + spells };
   }
@@ -12373,8 +12597,8 @@ export class AgentApi {
     if (known ? !(known.spellIds?.length) : !((it?.uiEffects ?? 0) & 0x1)) return '';
     this.host.appraise(g, true);
     let d = known;
-    for (let w = 0; w < 15 && (d === known || !d); w++) { await sleep(200); d = this.host.appraisalData(g); }
-    if (!d || d === known) return '';
+    for (let w = 0; w < 15 && (!d || sameExam(d, known)); w++) { await sleep(200); d = this.host.appraisalData(g); }
+    if (!d || sameExam(d, known)) return '';
     const own = [...new Set(d.spellIds ?? [])];
     if (!own.length) return '';
     const onItem = new Set(spellsOnItem(d));
@@ -12398,12 +12622,46 @@ export class AgentApi {
    * them on again: only a wield with ItemCurMana > 0 does (Player_Inventory.TryEquipObjectWithNetworking →
    * TryActivateSpells). Bulwark refilled his Tower Shield with 288 mana and read its Impenetrability V as "expired
    * shortly after" (the Arcanist's cast one ran out; the shield's own stayed off): 2026-10-16 13:06 UTC.
+   *
+   * The line alone is not enough: it is one moment, kept in this page's memory, so a reload lost it, and a look while a
+   * relog had the worn list empty dropped it. Eight pieces were off for 1 h 40 min with nothing said
+   * (BUG.agent-gear-spells-off-unsaid). So an item's own state fills this too ({@link gearSpellsWatch}).
+   * `at`: when (host ms); `said`: by the server's out-of-mana line; `exam`, `held`: its appraisal then, and the mana in that;
+   * `off`: the spells seen off; `unmet`: the server said a requirement of yours fell short (ClassicACE's CustomDM).
    */
-  private manaOut = new Map<number, string>();
+  private manaOut = new Map<number, { name: string; at: number; said?: boolean; exam?: { at?: number } | null; held?: number; off?: number[]; unmet?: boolean }>();
+  /** Worn items that read as off once, not yet twice: since when (host ms), and the appraisal read then. */
+  private gearOffSeen = new Map<number, { since: number; exam: { at?: number } }>();
+  /** An item must read off this long (ms), and on an appraisal from after the first time, before it is said: a wield's or a login's enchantments come a moment later. */
+  static readonly GEAR_OFF_SETTLE_MS = 5000;
   /** ACE, ClassicACE and AC1999: "Your X is out of Mana."; the GDL family: "The X has run out of mana." (BUG.gdl-mana-lines-unread). */
   static readonly MANA_OUT_LINE = /^(?:Your|The) (.+) (?:is out of|has run out of) Mana\.?$/i;
   /** ClassicACE's CustomDM ruleset, when a refilled (or newly met) item's spells come back on while it is worn. */
   static readonly SPELLS_BACK_LINE = /^You now meet the requirements to activate the (.+)!$/i;
+  /** …and when a worn item's spells go off there for a requirement no longer met. */
+  static readonly SPELLS_UNMET_LINE = /^You no longer meet the requirements to activate the (.+)!$/i;
+  /** This server said it turns worn items' spells on by itself (the two lines above). */
+  private refillWakes = false;
+  /** A refill was waited on and no spells came back: this server needs the re-wield, and is not waited on again. */
+  private refillNeverWakes = false;
+  /** When the server said a worn item's spells are back (guid → host ms). */
+  private spellsBackAt = new Map<number, number>();
+
+  /**
+   * Whether "<Spell> has expired" is a worn item's own spell going off with its mana: ACE takes the spells off 2 s after
+   * "Your X is out of Mana." and says each one's end (Player_Tick.HandleManaDepleted → EnchantmentManager.Remove). The
+   * gear event said it; "recast it (ac_cast …)" for a ring's Major cantrip is wrong. `on`: the item the line names.
+   */
+  private wentOffWithMana(spell: string, on?: string): boolean {
+    if (!this.manaOut.size) return false;
+    const now = this.host.now(), want = spell.toLowerCase();
+    const named = on === undefined ? null : new Set(this.wornNamed(on).map((i) => i.guid >>> 0));
+    const t = this.host.spellTableData?.()?.spells;
+    return [...this.manaOut].some(([g, e]) => e.said && now - e.at < AgentApi.MANA_OUT_EXPIRY_MS && (!named || named.has(g))
+      && (this.host.appraisalData?.(g)?.spellIds ?? []).some((id) => t?.get(id)?.name.toLowerCase() === want));
+  }
+  /** The expiry lines of an emptied item's spells come within this of its out-of-mana line (ms). */
+  static readonly MANA_OUT_EXPIRY_MS = 10_000;
 
   /** The worn items a server line names ({@link itemsNamed}). */
   private wornNamed(said: string): AgentItem[] { return itemsNamed(said, this.hostInventory().filter((i) => i.where === 'equipped')); }
@@ -12416,14 +12674,25 @@ export class AgentApi {
     }
     const back = AgentApi.SPELLS_BACK_LINE.exec(line.trim());
     if (back) {
-      for (const it of this.wornNamed(back[1])) this.manaOut.delete(it.guid >>> 0);
+      this.refillWakes = true;
+      for (const it of this.wornNamed(back[1])) { this.manaOut.delete(it.guid >>> 0); this.gearOffSeen.delete(it.guid >>> 0); this.spellsBackAt.set(it.guid >>> 0, this.host.now()); }
+      return;
+    }
+    const unmet = AgentApi.SPELLS_UNMET_LINE.exec(line.trim());
+    if (unmet) {
+      this.refillWakes = true;
+      for (const it of this.wornNamed(unmet[1])) {
+        if (!this.manaOut.has(it.guid >>> 0)) this.push('gear', `your ${it.name} #${(it.guid >>> 0).toString(16)}: its spells are off, you no longer meet its activation requirements (ac_appraise shows them); this server turns them back on by itself once you do`, it.guid);
+        this.manaOut.set(it.guid >>> 0, { name: it.name, at: this.host.now(), unmet: true });
+      }
       return;
     }
     const m = AgentApi.MANA_OUT_LINE.exec(line.trim());
     if (!m) return;
     for (const it of this.wornNamed(m[1])) {
-      if (!this.manaOut.has(it.guid >>> 0)) this.push('gear', `your ${it.name} #${(it.guid >>> 0).toString(16)} is out of mana: its spells are off until it is refilled (ac_use_on a charged mana stone) and worn again`, it.guid);
-      this.manaOut.set(it.guid >>> 0, it.name);
+      if (!this.manaOut.has(it.guid >>> 0)) this.push('gear', `your ${it.name} #${(it.guid >>> 0).toString(16)} is out of mana: its spells are off until it is refilled (ac_use_on a charged mana stone)${this.refillWakes ? '' : ' and worn again'}`, it.guid);
+      const d = this.host.appraisalData?.(it.guid) ?? null;
+      this.manaOut.set(it.guid >>> 0, { name: it.name, at: this.host.now(), said: true, exam: d, held: d?.int[107] ?? 0 });
     }
   }
 
@@ -12439,7 +12708,7 @@ export class AgentApi {
    * was read (host ms; −Infinity for an appraisal already there when this page first looked, of unknown age), and the
    * appraisal object read (a new one is a new read).
    */
-  private gearManaRead = new Map<number, { cur: number; max: number; burn: number; at: number; ref: object }>();
+  private gearManaRead = new Map<number, { cur: number; max: number; burn: number; at: number; ref: { at?: number } }>();
   /** When a quiet appraisal of a worn item was last asked for its mana (guid → host ms). */
   private gearManaAsked = new Map<number, number>();
   /** A worn item's mana is read again (a quiet appraisal, as VirindiTank's background IDs) once its last read is this old (ms). */
@@ -12457,6 +12726,7 @@ export class AgentApi {
    * (2026-10-18 07:47Z, 14:00Z, 19:16Z). Null when none is low.
    */
   private gearManaLow(): AgentObservation['gearManaLow'] | null {
+    this.gearSpellsWatch();
     const now = this.host.now();
     const worn = this.hostInventory().filter((i) => i.where === 'equipped');
     const wornIds = new Set(worn.map((i) => i.guid >>> 0));
@@ -12464,13 +12734,14 @@ export class AgentApi {
     const items: NonNullable<AgentObservation['gearManaLow']>['items'] = [];
     for (const it of worn) {
       const g = it.guid >>> 0;
-      if (this.manaOut.has(g)) continue; // out already: the gear-out-of-mana line says it
       const d = this.host.appraisalData?.(g) ?? null;
       let r = this.gearManaRead.get(g);
-      if (d && r?.ref !== d) {
-        // A read since this page first looked (a change of the appraisal, or the answer to an ask) is dated now.
+      if (d && (!r || !sameExam(r.ref, d) || r.cur !== (d.int[107] ?? 0))) {
+        // Dated by its arrival; the mana told since in an update (GDL, AC1999: noteStatUpdate) now. With no arrival time,
+        // a read since this page first looked (a change of the appraisal, or the answer to an ask) is dated now.
+        const told = r !== undefined && sameExam(r.ref, d);
         const fresh = r !== undefined || this.gearManaAsked.has(g);
-        r = { cur: d.int[107] ?? 0, max: d.int[108] ?? 0, burn: -(d.float?.[5] ?? 0), at: fresh ? now : -Infinity, ref: d };
+        r = { cur: d.int[107] ?? 0, max: d.int[108] ?? 0, burn: -(d.float?.[5] ?? 0), at: told ? now : d.at ?? (fresh ? now : -Infinity), ref: d };
         this.gearManaRead.set(g, r);
       }
       const asked = this.gearManaAsked.get(g) ?? -Infinity;
@@ -12478,6 +12749,7 @@ export class AgentApi {
         this.gearManaAsked.set(g, now);
         this.host.appraise(g, true);
       }
+      if (this.manaOut.has(g)) continue; // off already: the line on gear with its spells off says it
       const said = this.manaLowSaid.get(g);
       const serverSaidLow = said !== undefined && now - said < AgentApi.MANA_LOW_SAID_MS;
       let leftS: number | undefined;
@@ -12501,18 +12773,112 @@ export class AgentApi {
   private manaRefillText(): string {
     const stones = this.inventory().filter((i) => i.manaStone);
     const charged = stones.filter((i) => i.manaStone!.charged);
-    if (charged.length) return `refill: ac_use_on a charged stone on it (target= the item; target=self fills every worn piece): ${charged.map((i) => `${i.name} #${i.guid.toString(16)}${i.manaStone!.mana !== undefined ? ` (${i.manaStone!.mana.toLocaleString('en-US')} mana)` : ''}`).join(', ')}`;
+    if (charged.length) return `refill: ac_use_on a charged stone on it (target= the item${this.stoneOnSelf() ? '; target=self fills every worn piece' : ''}): ${charged.map((i) => `${i.name} #${i.guid.toString(16)}${i.manaStone!.mana !== undefined ? ` (${i.manaStone!.mana.toLocaleString('en-US')} mana)` : ''}`).join(', ')}`;
     return `you carry no charged mana stone or Mana Charge${stones.length ? ` (${stones.length} empty: ${MANA_STONE_CHARGING})` : ''}; a mage's shop (an Archmage's or Magus's) is where mana stones and Mana Charges are sold, and a Mana Charge comes charged (ac_vendor shows what that shop has)`;
   }
 
-  /** Wielded items whose spells are off for want of mana: still worn, and not wielded again since. */
-  private gearManaOut(): Array<{ guid: number; name: string; mana?: { cur: number; max: number } }> {
-    const worn = new Map(this.hostInventory().filter((i) => i.where === 'equipped').map((i) => [i.guid >>> 0, i]));
-    for (const g of [...this.manaOut.keys()]) if (!worn.has(g)) this.manaOut.delete(g);
-    return [...this.manaOut].map(([guid, name]) => {
-      const d = this.host.appraisalData?.(guid);
-      return { guid, name, ...(d && d.int[108] ? { mana: { cur: d.int[107] ?? 0, max: d.int[108] } } : {}) };
+  /** A charged stone used on yourself fills what you wear (AgentHost.manaStoneOnSelf). */
+  stoneOnSelf(): boolean { return this.host.manaStoneOnSelf?.() ?? true; }
+
+  /** A worn item's own spells, read from its appraisal and from you (gearSpells.ts). `worn`: all you wear. */
+  private spellStateOf(it: AgentItem, d: NonNullable<ReturnType<NonNullable<AgentHost['appraisalData']>>>, worn: readonly AgentItem[]): ReturnType<typeof gearSpellState> {
+    const table = this.host.spellTableData?.();
+    this.loadGearCasts();
+    return gearSpellState({
+      yours: (id) => { const n = table?.spells.get(id)?.name.toLowerCase(); return n !== undefined && !!this.gearCasts.get(n)?.items.has(it.name.toLowerCase()); },
+      d, itemType: it.itemType ?? d.int[1] ?? 0, you: this.hostActiveSpells(), table, lists: this.serverFamily() === 'ace',
+      elsewhere: (id) => worn.some((o) => o.guid !== it.guid && !!this.appraisalOf(o.guid)?.spellIds?.includes(id)),
     });
+  }
+
+  /** The activation requirement of a worn item you don't meet, by its appraisal (ACE CheckUseRequirements); undefined: none seen. */
+  private activationNeed(name: string, d: NonNullable<ReturnType<NonNullable<AgentHost['appraisalData']>>>): string | undefined {
+    const skills = this.skillList();
+    if (!skills.length) return undefined;
+    const need = useRequirementProblem({ name, ints: d.int, dids: d.did }, skills, this.selfNow()?.level);
+    return need ? `${need}, which you don't have` : undefined;
+  }
+
+  /**
+   * Keeps {@link manaOut} true to the worn items themselves. One that reads as off (gearSpells.ts) for GEAR_OFF_SETTLE_MS,
+   * still so on an appraisal asked for after the first time, is put in and told once; one that reads as on, on an
+   * appraisal from after it went in (a wield by hand, a server that turns it back on), is taken out. What can't be told
+   * changes nothing.
+   */
+  private gearSpellsWatch(): void {
+    const me = this.selfNow();
+    if (!this.host.appraisalData || !me || me.dead) return;
+    const now = this.host.now();
+    const worn = this.hostInventory().filter((i) => i.where === 'equipped');
+    const wornIds = new Set(worn.map((i) => i.guid >>> 0));
+    for (const g of [...this.gearOffSeen.keys()]) if (!wornIds.has(g)) this.gearOffSeen.delete(g);
+    const ask = (g: number): void => {
+      if (now - (this.gearManaAsked.get(g) ?? -Infinity) <= AgentApi.GEAR_MANA_ASK_MS) return;
+      this.gearManaAsked.set(g, now);
+      this.host.appraise(g, true);
+    };
+    for (const it of worn) {
+      const g = it.guid >>> 0;
+      const d = this.appraisalOf(g);
+      if (!d?.spellIds?.length || !d.int[108]) continue;
+      const after = (t: number, exam: { at?: number } | null | undefined): boolean => (d.at !== undefined ? d.at > t : d !== exam);
+      const { state, off } = this.spellStateOf(it, d, worn);
+      const entry = this.manaOut.get(g);
+      if (state !== 'off') this.gearOffSeen.delete(g);
+      if (state === 'on' && entry && now - entry.at > AgentApi.GEAR_OFF_SETTLE_MS) {
+        if (after(entry.at + AgentApi.MANA_OUT_SPELLS_MS, entry.exam)) this.manaOut.delete(g);
+        else ask(g);
+      }
+      if (state !== 'off') continue;
+      const seen = this.gearOffSeen.get(g);
+      if (!seen) this.gearOffSeen.set(g, { since: now, exam: d });
+      if (!after(seen?.since ?? now, seen?.exam ?? d)) { ask(g); continue; }
+      if (!seen || now - seen.since < AgentApi.GEAR_OFF_SETTLE_MS) continue;
+      this.manaOut.set(g, { at: now, exam: d, ...entry, name: it.name, off });
+      if (!entry) {
+        const row = this.offRow(g, it.name);
+        this.push('gear', `the spells of your ${gearOffRow(row)} are off: ${this.manaOutAdvice(row)}`, it.guid);
+      }
+    }
+  }
+  /** ACE takes an emptied item's spells off this long after its out-of-mana line, and a moment more (ms). */
+  static readonly MANA_OUT_SPELLS_MS = 3000;
+
+  /** One worn item whose spells are off, for the lines that say so. */
+  private offRow(guid: number, name: string): GearSpellsOff {
+    const d = this.host.appraisalData?.(guid);
+    const e = this.manaOut.get(guid);
+    const t = this.host.spellTableData?.()?.spells;
+    // The server said it is out, and nothing has read it since: empty, whatever its last appraisal held.
+    const old = !!d && !!e?.said && sameExam(d, e.exam) && (d.int[107] ?? 0) === e.held;
+    const need = (d ? this.activationNeed(name, d) : undefined) ?? (e?.unmet ? 'you no longer meet its activation requirements' : undefined);
+    return {
+      guid, name, ...(d && d.int[108] ? { mana: { cur: old ? 0 : d.int[107] ?? 0, max: d.int[108] } } : {}),
+      ...(e?.off?.length ? { off: e.off.map((id) => t?.get(id)?.name ?? `spell ${id}`) } : {}), ...(need ? { need } : {}),
+    };
+  }
+
+  /**
+   * Worn items whose own spells are off ({@link manaOut}), and not wielded again since. One found in your pack is done
+   * with (the next wield decides); one not listed at all stays known: a relog fills the worn list piece by piece, and a
+   * look in between forgot them all (BUG.agent-gear-spells-off-unsaid).
+   */
+  private gearManaOut(): GearSpellsOff[] {
+    const worn = new Set<number>();
+    for (const i of this.hostInventory()) if (i.where === 'equipped') worn.add(i.guid >>> 0); else this.manaOut.delete(i.guid >>> 0);
+    return [...this.manaOut].filter(([g]) => worn.has(g)).map(([g, e]) => this.offRow(g, e.name));
+  }
+  /** The macro's look at the same (VtMacro.manaStep): worn items whose spells are off, and whether a refill is enough here. */
+  gearSpellsOff(): { items: GearSpellsOff[]; refillWakes: boolean } {
+    this.gearSpellsWatch();
+    return { items: this.gearManaOut(), refillWakes: this.refillWakes };
+  }
+
+  /** A wield went through: its spells are on again, unless the item has no mana to turn them on with (ACE TryEquipObjectWithNetworking). */
+  private rewielded(g: number): void {
+    const d = this.host.appraisalData?.(g);
+    this.gearOffSeen.delete(g >>> 0);
+    if (!(d?.int[108] && (d.int[107] ?? 0) <= 0)) this.manaOut.delete(g >>> 0);
   }
 
   /**
@@ -12530,23 +12896,85 @@ export class AgentApi {
     return `charged mana stones: ${list(charged)}${empty.length ? `; empty: ${list(empty)}` : ''}`;
   }
 
-  /** What to do for an item whose spells are off for want of mana: the stone first when it is empty, then the wield. */
-  private manaOutAdvice(name: string, cur: number | undefined): string {
-    return cur !== undefined && cur > 0
-      ? `its spells went off when its mana ran out, and the server turns them back on only when it is wielded again with mana in it: ac_unequip ${name}, then ac_equip it`
-      : `it is out of mana and its spells are off: ac_use_on a charged mana stone on it, then ac_unequip and ac_equip it (the server turns them back on only on a wield with mana in it)`;
+  /** What to do for an item whose spells are off: the stone first when it is empty, then the wield. */
+  private manaOutAdvice(m: GearSpellsOff): string {
+    if (m.mana && m.mana.cur > 0) return gearOffAdvice([m], this.refillWakes);
+    return this.refillWakes
+      ? 'it is out of mana and its spells are off: ac_use_on a charged mana stone on it (this server turns them back on by itself then)'
+      : 'it is out of mana and its spells are off: ac_use_on a charged mana stone on it, then ac_unequip and ac_equip it (the server turns them back on only on a wield with mana in it)';
   }
 
   /**
    * After a mana stone drained an item or gave its mana: the stone, and every worn item when it was used on yourself, are
-   * examined again in the background, since ACE tells neither's new mana (only the stone's glow).
+   * examined again in the background, since ACE tells neither's new mana (only the stone's glow). Used on yourself: the
+   * worn items asked for, with the appraisal each had; else null.
    */
-  private lookAfterMana(stone: number, target: number, lines: string[]): void {
-    if (!lines.some((l) => /\b(?:drains|gives) [\d,]+ (?:points of )?mana\b/i.test(l))) return;
+  private lookAfterMana(stone: number, target: number, lines: string[]): Map<number, ReturnType<NonNullable<AgentHost['appraisalData']>>> | null {
+    if (!lines.some((l) => /\b(?:drains|gives) [\d,]+ (?:points of )?mana\b/i.test(l))) return null;
     const self = target >>> 0 === (this.selfNow()?.guid ?? -1) >>> 0;
+    const asked = new Map<number, ReturnType<NonNullable<AgentHost['appraisalData']>>>();
     for (const it of this.hostInventory()) {
-      if (it.guid >>> 0 === stone >>> 0 || (self && it.where === 'equipped' && this.appraisalOf(it.guid)?.int[108])) this.host.appraise(it.guid, true);
+      const worn = self && it.where === 'equipped' && !!this.appraisalOf(it.guid)?.int[108];
+      if (worn) asked.set(it.guid >>> 0, this.appraisalOf(it.guid));
+      if (it.guid >>> 0 === stone >>> 0 || worn) this.host.appraise(it.guid, true);
     }
+    return self ? asked : null;
+  }
+
+  /**
+   * Waits for a server that turns a refilled item's spells back on by itself to say so: ClassicACE's CustomDM does at its
+   * next mana tick (ManaStone.cs sets ItemManaRateAccumulator, Player_Tick.ManaConsumersTick, every 5 s). A server that
+   * once did not is not waited on again. Returns which of them came back.
+   */
+  private async spellsCameBack(guids: readonly number[], since: number): Promise<Set<number>> {
+    const back = (): Set<number> => new Set(guids.filter((g) => (this.spellsBackAt.get(g >>> 0) ?? -Infinity) >= since));
+    if (this.serverFamily() !== 'ace' || this.refillNeverWakes || !guids.length) return back();
+    for (let w = 0; w < AgentApi.SPELLS_BACK_WAIT_MS / 200 && back().size < guids.length; w++) await sleep(200);
+    if (!this.refillWakes) this.refillNeverWakes = true;
+    return back();
+  }
+  /** A mana tick (the player's heartbeat, 5 s) and the answer's way (ms). */
+  static readonly SPELLS_BACK_WAIT_MS = 6000;
+
+  /** How long a pour on yourself waits for the worn items' new appraisals (ms). */
+  static readonly POUR_READ_MS = 5000;
+
+  /**
+   * After a stone used on yourself ("… gives 3,912 points of mana to the following items: … Your items are fully
+   * charged."): the worn pieces whose spells are off all the same, and what turns them on. The server's line alone read
+   * as all well while eight pieces' cantrips stayed off (BUG.agent-gear-spells-off-unsaid). Nothing when all are on.
+   */
+  private async selfPouredLine(exams: Map<number, ReturnType<NonNullable<AgentHost['appraisalData']>>>, sentAt: number): Promise<string[]> {
+    if (!this.host.appraisalData) return [];
+    const fresh = (g: number): boolean => !sameExam(this.host.appraisalData!(g), exams.get(g));
+    // Quiet appraisals go out 75 ms apart, four at a time (BackgroundAppraisalQueue): a full set of gear takes a while.
+    for (let w = 0; w < AgentApi.POUR_READ_MS / 200 && [...exams.keys()].some((g) => !fresh(g)); w++) await sleep(200);
+    const now = this.host.now();
+    const off: AgentItem[] = [];
+    this.readScope(() => {
+      const worn = this.hostInventory().filter((i) => i.where === 'equipped');
+      for (const it of worn) {
+        const g = it.guid >>> 0;
+        const d = this.appraisalOf(g);
+        const entry = this.manaOut.get(g);
+        const read = d && exams.has(g) && fresh(g) ? this.spellStateOf(it, d, worn) : null;
+        if (read?.state === 'on') { this.manaOut.delete(g); continue; }
+        if (read?.state !== 'off' && !entry) continue;
+        this.manaOut.set(g, { at: now, exam: d, ...entry, name: it.name, ...(read?.state === 'off' ? { off: read.off } : {}) });
+        off.push(it);
+      }
+    });
+    // A piece whose new appraisal did not come: its mana from before the pour is not what it has now.
+    const asOfNow = (m: GearSpellsOff): GearSpellsOff => { if (fresh(m.guid)) return m; const { mana: _old, ...rest } = m; return rest; };
+    const back = await this.spellsCameBack(off.map((i) => asOfNow(this.offRow(i.guid >>> 0, i.name))).filter((m) => !m.need && !(m.mana && m.mana.cur <= 0)).map((m) => m.guid), sentAt);
+    for (const g of back) this.manaOut.delete(g);
+    const rows = this.gearManaOut().map(asOfNow);
+    if (!rows.length) return [];
+    const empty = rows.filter((m) => m.mana && m.mana.cur <= 0), full = rows.filter((m) => !empty.includes(m));
+    return [`(spells still OFF on ${rows.length} worn piece${rows.length > 1 ? 's' : ''}: ${[
+      full.length ? `${full.map(gearOffRow).join(', ')}: ${gearOffAdvice(full, this.refillWakes)}` : '',
+      empty.length ? `${empty.map(gearOffRow).join(', ')}: still empty, refill ${empty.length > 1 ? 'them' : 'it'} first${this.refillWakes ? '' : ', then ac_unequip and ac_equip'}` : '',
+    ].filter(Boolean).join('; ')})`];
   }
 
   /**
@@ -12554,43 +12982,44 @@ export class AgentApi {
    * its mana and whether its spells are on, from a quiet appraisal, and the re-wield when they are off. `before`: the mana
    * it had when last examined; above 0, with no word of it running out, its spells never went off for want of mana.
    */
-  private async manaPouredLine(target: number, lines: string[], before: number | undefined): Promise<string[]> {
+  private async manaPouredLine(target: number, lines: string[], before: number | undefined, sentAt: number): Promise<string[]> {
     const it = this.hostInventory().find((i) => i.guid === target);
     if (!it || it.where !== 'equipped' || !lines.some((l) => /\bgives [\d,]+ (?:points of )?mana to\b/i.test(l))) return [];
     let d = this.host.appraisalData?.(target) ?? null;
     if (this.host.appraisalData) {
       const known = d;
       this.host.appraise(target, true);
-      for (let w = 0; w < 15 && (d === known || !d); w++) { await sleep(200); d = this.host.appraisalData(target); }
+      for (let w = 0; w < 15 && (!d || sameExam(d, known)); w++) { await sleep(200); d = this.host.appraisalData(target); }
     }
     if (!d) return [];
     const mana = d.int[108] ? `mana ${(d.int[107] ?? 0).toLocaleString('en-US')}/${d.int[108].toLocaleString('en-US')}` : '';
-    const own = [...new Set(d.spellIds ?? [])];
-    const onItem = new Set(spellsOnItem(d));
-    const onYou = new Set(this.hostActiveSpells().map((e) => e.spellId).filter((x): x is number => x !== undefined));
     const t = this.host.spellTableData?.();
     const nm = (id: number): string => t?.spells.get(id)?.name ?? `spell ${id}`;
-    // The server lists only the strongest spell of each category (ACE EnchantmentManager.GetEnchantments, top layer): the
-    // item's own Bane under your stronger one is on, and unlisted.
-    const over = (id: number): boolean => {
-      const own1 = t?.spells.get(id);
-      return !!own1 && [...onItem, ...onYou].some((x) => { const s1 = t!.spells.get(x); return !!s1 && s1.category === own1.category && s1.power >= own1.power; });
-    };
-    const off = own.filter((id) => !onItem.has(id) && !onYou.has(id) && !over(id));
+    const { own, off } = itemSpells(d, this.hostActiveSpells(), t);
+    const worn = this.hostInventory().filter((i) => i.where === 'equipped');
+    const read = this.spellStateOf(it, d, worn);
     const wentOut = this.manaOut.has(target >>> 0);
     const head0 = `${it.name} now: ${mana || 'mana unknown'}`;
     // Other worn pieces still out of mana: a stone used on one item gives it only what it lacks, and the rest of the charge
     // goes with the stone (ACE ManaStone.HandleActionUseOnTarget: manaToPour = min(needed, charge), then the stone is
     // destroyed or emptied); used on yourself it is shared out among every worn item that needs mana. Bulwark's High Mana
     // Charge gave his hammer 294 and was gone, his Yoroi Tassets still at 0/564 (stream, 2026-10-18 03:31:21Z). Retail.
-    const others = this.gearManaOut().filter((m) => m.guid !== target >>> 0);
-    const share = others.length ? `\n  (still out of mana: ${others.map((m) => `${m.name}${m.mana ? ` ${m.mana.cur}/${m.mana.max}` : ''}`).join(', ')}; a stone used on one item gives it only what it lacks and the rest of its charge is lost with it, while one used on yourself (ac_use_on the stone with target=self) is shared out among every worn item that needs mana)` : '';
+    const others = this.gearManaOut().filter((m) => m.guid !== target >>> 0 && !(m.mana && m.mana.cur > 0));
+    const share = others.length ? `\n  (still out of mana: ${others.map((m) => `${m.name}${m.mana ? ` ${m.mana.cur}/${m.mana.max}` : ''}`).join(', ')}; a stone used on one item gives it only what it lacks and the rest of its charge is lost with it${this.stoneOnSelf() ? ', while one used on yourself (ac_use_on the stone with target=self) is shared out among every worn item that needs mana' : ''})` : '';
     const head = head0 + share;
     if (!own.length) return [head];
+    if (read.state === 'on') { this.manaOut.delete(target >>> 0); return [`${head}; its spells are on: ${own.filter((id) => !off.includes(id)).map(nm).join(', ')}`]; }
     if (!off.length && !wentOut) return [`${head}; its spells are on: ${own.map(nm).join(', ')}`];
-    if (!wentOut && before !== undefined && before > 0) return [`${head}; not seen on: ${off.map(nm).join(', ')} (it had mana before this, so it had not run out: a proc or cast-on-use spell, or a requirement you don't meet)`];
+    const sure = wentOut || read.state === 'off';
+    if (!sure && before !== undefined && before > 0) return [`${head}; not seen on: ${off.map(nm).join(', ')} (it had mana before this: a proc, a requirement you don't meet, or off since an earlier time it was empty, which only ac_unequip and ac_equip ends)`];
+    const need = this.offRow(target >>> 0, it.name).need;
+    if (!need && (await this.spellsCameBack([target >>> 0], sentAt)).size) {
+      this.manaOut.delete(target >>> 0);
+      return [`${head}; the server turned its spells back on: ${own.map(nm).join(', ')}`];
+    }
     const list = off.length ? off : own;
-    return [`${head}; its spells are OFF: ${list.map(nm).join(', ')}`, `(${this.manaOutAdvice(it.name, d.int[107])})`];
+    this.manaOut.set(target >>> 0, { at: this.host.now(), exam: d, ...this.manaOut.get(target >>> 0), name: it.name, off: list });
+    return [`${head}; its spells are OFF: ${list.map(nm).join(', ')}`, `(${need ? `${need}; ` : ''}${this.manaOutAdvice(this.offRow(target >>> 0, it.name))})`];
   }
 
   /** {@link equip} onto one paperdoll slot: the slot emptied into the pack first, then the drag onto it. */
@@ -12631,6 +13060,7 @@ export class AgentApi {
     if (r.ok) {
       const swap = equipSwapText(g, rowsBefore, this.inventory());
       r = { ...r, message: r.message + (swap ? `\n  ${swap}` : '') + await this.itemSpellsLine(g, it) };
+      this.rewielded(g);
     }
     return lines.length ? { ...r, message: [...lines, r.message].join('\n') } : r;
   }
@@ -14374,9 +14804,9 @@ export class AgentApi {
   /**
    * The portals within 80 m of `at` a walk keeps out of, as disks (agent/portalAvoid.ts): each portal's reach plus
    * PORTAL_CLEARANCE_M, or, in a ring round the walk's own goal portal (`ringAt`, the goal portal `ringOf`), only its
-   * touch plus STEP_CLEAR_M. `enter`: the portal walked into (and any duplicate on its spot) is left out.
+   * touch plus STEP_CLEAR_M. `touch`: every one at its touch alone. `enter`: the portal walked into (and any duplicate on its spot) is left out.
    */
-  portalDisks(at: { x: number; y: number }, o: { enter?: number; ringAt?: { x: number; y: number } | null; ringOf?: number } = {}): Array<AvoidDisk & { guid: number; label: string }> {
+  portalDisks(at: { x: number; y: number }, o: { enter?: number; ringAt?: { x: number; y: number } | null; ringOf?: number; touch?: boolean } = {}): Array<AvoidDisk & { guid: number; label: string }> {
     const disks: Array<AvoidDisk & { guid: number; label: string }> = [];
     const body = this.me();
     for (const p of this.host.objects()) {
@@ -14388,7 +14818,7 @@ export class AgentApi {
       if (Math.hypot(g.x - at.x, g.y - at.y) > 80) continue;
       const reach = this.portalReach(p.guid);
       const inRing = !!o.ringAt && !this.samePortal(p.guid, o.ringOf ?? 0) && Math.hypot(g.x - o.ringAt.x, g.y - o.ringAt.y) <= AgentApi.GOAL_PORTAL_RING_M;
-      disks.push({ x: g.x, y: g.y, z: p.z, r: reach + (inRing ? BODY_RADIUS_M + STEP_CLEAR_M : AgentApi.PORTAL_CLEARANCE_M), guid: p.guid >>> 0, label: p.name });
+      disks.push({ x: g.x, y: g.y, z: p.z, r: reach + (o.touch ? BODY_RADIUS_M : inRing ? BODY_RADIUS_M + STEP_CLEAR_M : AgentApi.PORTAL_CLEARANCE_M), guid: p.guid >>> 0, label: p.name });
     }
     return disks;
   }
@@ -14547,14 +14977,15 @@ export class AgentApi {
 
   walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; beside?: boolean }> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
-    if (!opts.lastSeenAt && !opts.follow) {
+    if (!opts.lastSeenAt && !opts.standAt && !opts.follow) {
       const seen = this.fellowLastSeen(target);
       if (seen) return this.walkToLastSeen(seen, opts);
       // A monster the client has let go, seen a moment ago here: to its last spot (walkToMonsterLastSeen).
       const ms = this.monsterLastSeen(target);
       if (ms) return this.walkToMonsterLastSeen(ms, opts);
     }
-    let within = Math.max(opts.within ?? 2, 0.5);
+    // A stand spot is come to closer: half a metre off it can be out of the reach it was picked for.
+    let within = opts.standAt ? AgentApi.STAND_WITHIN_M : Math.max(opts.within ?? 2, 0.5);
     /** An object target's reach and portal stand-off taken into `within` as the client comes to know them (each look). */
     let refreshTargetReach = (): void => {};
     // A range asked for (stand this far off it): the straight distance counts, whatever floor it is on.
@@ -14593,7 +15024,7 @@ export class AgentApi {
     // reach answered "arrived (1.0 m away)" without a step taken, so the next cast met the same wall (Arcanist, Daiklos,
     // 2026-10-16 07:27; also "2m south" at 07:20). A quarter of the step, 0.25 m to 2 m, and the last metres at a walk.
     if (offset && opts.within === undefined) within = Math.min(2, Math.max(AgentApi.OFFSET_WITHIN_MIN_M, offset.dist / 4));
-    const preciseStep = !!offset && offset.dist <= AgentApi.OFFSET_STEP_M;
+    const preciseStep = !!opts.standAt || (!!offset && offset.dist <= AgentApi.OFFSET_STEP_M);
     if (offset && meNow) {
       // "10m north", "5 m ahead": from where you stand now, by compass or by your facing.
       const b = offset.bearing ?? normDeg(meNow.heading + (offset.turn ?? 0));
@@ -14632,6 +15063,12 @@ export class AgentApi {
       goalLocal = () => { const r = where(); return r ? { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell: r.cell, x: r.x, y: r.y, z: r.z } : null; };
       goal = () => { const r = where(); return r ? { ...coords, z: r.z } : coords; };
       label = `walking to ${target}`;
+    } else if (opts.standAt) {
+      // Beside an object that lies by a portal: the spot picked for it, not the object (portalSafe).
+      const at = opts.standAt;
+      goalLocal = () => ({ guid: 0, name: at.name, itemType: 0, objectDescFlags: 0, cell: at.cell, x: at.x, y: at.y, z: at.z });
+      goal = () => ({ ...toGlobal(at.cell, at.x, at.y), z: at.z });
+      label = `walking to where ${at.name} is in reach`;
     } else if (opts.lastSeenAt) {
       // A fellow out of your sight: the spot the client last placed them (they may have moved on since).
       const at = opts.lastSeenAt;
@@ -14782,7 +15219,7 @@ export class AgentApi {
       return (o ? classify(o, false) : this.places.get(targetGuid)?.kind) === 'portal';
     };
     {
-      if (!opts.enterPortal && !targetIsPortal()) {
+      if (!opts.enterPortal && !opts.standAt && !targetIsPortal()) {
         const raw = goal;
         let cache: { at: number; disks: Array<{ x: number; y: number; z: number; r: number; guid: number; label: string }> } | null = null;
         const disks = (): Array<{ x: number; y: number; z: number; r: number; guid: number; label: string }> => {
@@ -15272,7 +15709,10 @@ export class AgentApi {
       doorsNotReached.delete(guid);
       doorUses.set(guid, (doorUses.get(guid) ?? 0) + 1);
       doorUsedSeq = this.seqN;
-      this.host.use(guid);
+      // A door the server would walk you to through a portal is not used from here: it reads as one that stayed shut.
+      const by = this.serverWalkPortal(guid, 'use');
+      if (by) this.trace(`walk: ${this.nameOf(guid)} #${guid.toString(16)} not used from here: ${by.label} #${by.guid.toString(16)} is in the server's way to it`);
+      else this.host.use(guid);
       doorUsed = guid;
       doorUsedAt = now;
       replanAfterDoor = true;
@@ -16111,6 +16551,7 @@ export class AgentApi {
     const arrivedFrom = (): string => {
       if (offset) return 'the spot';
       if (coords) return String(target).trim();
+      if (opts.standAt) return `the spot beside ${opts.standAt.name}, clear of the portal by it`;
       if (opts.lastSeenAt) return `where ${opts.lastSeenAt.name} was last seen`;
       if (cellTarget !== null) return `the middle of cell 0x${(cellTarget >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
       if (targetGuid) {
@@ -19897,6 +20338,13 @@ export class AgentApi {
     return best;
   }
 
+  /** The portal the server's walk for a melee swing at `guid` would take you through from where you stand: none where it swings with no walk. */
+  private meleePortal(guid: number): { guid: number; name: string; dist: number; bearing: number } | null {
+    if (!this.withinMeleeReach(guid)) return this.portalAcross(guid);
+    const p = this.host.fallServer?.() === 'gdle' ? this.serverWalkPortal(guid, 'melee') : null, me = this.me();
+    return p && me ? { guid: p.guid, name: p.label, dist: Math.hypot(p.x - me.g.x, p.y - me.g.y), bearing: bearing(me.g, p) } : null;
+  }
+
   /** Why a melee attack on `guid` isn't sent with portal `pa` on the line to it. */
   private portalAcrossText(guid: number, pa: { guid: number; name: string; dist: number; bearing: number }): string {
     return `not attacking ${this.nameOf(guid)} #${guid.toString(16)} from here: ${pa.name} #${pa.guid.toString(16)} (${pa.dist.toFixed(0)} m ${compassPoint(pa.bearing)}) is on the straight line to it, and the server's walk to a melee target runs that line, through the portal (stepping into one takes you through it). Go round it first (ac_walk_to a spot on its far side), or let the monster come to you`;
@@ -20086,7 +20534,9 @@ export class AgentApi {
     for (const end = this.host.now() + AgentApi.HUNT_CORPSE_WAIT_MS; ;) {
       const why = stopWhy();
       if (why) return answer(true, `hunt of ${tag}: ${kill}; STOPPED before the loot: ${why}. Nothing was looted`);
+      // While its death motion still plays its corpse is not made: one there from before is a namesake's.
       corpse = this.corpseAtLastSpot(guid);
+      if (corpse && this.host.object(guid) && this.host.isDying(guid) && (this.corpseAppearedAt(corpse.guid) ?? -Infinity) < died.t) corpse = null;
       if (corpse || this.host.now() >= end) break;
       await sleep(100);
     }
@@ -20297,7 +20747,7 @@ export class AgentApi {
       // Its own corpse (where it was last seen); any of its name nearby only when where it was isn't known.
       const own = this.corpseAtLastSpot(g);
       const corpse = own ? { guid: own.guid, dist: own.dist, bearing: own.bearing }
-        : was && !this.monsterSeen.has(g) ? this.nearby(60).find((o) => o.kind === 'corpse' && o.name === `Corpse of ${was.name}`) : undefined;
+        : was && !this.monsterSeen.has(g) ? this.nearby(60).find((o) => o.kind === 'corpse' && o.name === `Corpse of ${was.name}` && (this.corpseSeenAt.get(o.guid >>> 0) ?? -Infinity) >= was.at - 2000) : undefined;
       if (was && (was.died || corpse || this.killedRecently(was.name, this.attackOrders.get(g) ?? 0, g))) return { ok: false, targetGone: true, message: `${was.name} #${g.toString(16)} died${corpse ? `: its corpse is #${corpse.guid.toString(16)}, ${corpse.dist.toFixed(0)} m ${compassPoint(corpse.bearing)}` : ''} (loot it, or pick another target)${this.deadTargetNote(g)}` };
       return { ok: false, targetGone: true, message: `${was?.name ?? `#${g.toString(16)}`} is gone from view (it died, fled out of range, or you moved away): pick another target${this.deadTargetNote(g)}` };
     }
@@ -20788,8 +21238,10 @@ export class AgentApi {
           return { ok: false, message: `no swings at ${name} for 20 s (${blocked ?? 'blocked, unreachable or fleeing: walk_to it, or pick another target'})` };
         }
         // A portal on the straight line to it: the server's walk to it (MoveToObject) would carry you through. Not sent.
-        if (!ranged && !this.withinMeleeReach(guid)) {
-          const pa = this.portalAcross(guid);
+        // ACE swings with no walk within 4 m; GDLE and the AC1999 server walk you up to 1 m of it (AttackEventData.cpp
+        // MoveToAttack), so there the last metres count too.
+        if (!ranged) {
+          const pa = this.meleePortal(guid);
           if (pa) {
             this.host.cancelAttack();
             const why = this.portalAcrossText(guid, pa);
@@ -20961,9 +21413,9 @@ export class AgentApi {
     const me = this.me();
     const far = !!(o && o.cell && me && Math.hypot(toGlobal(o.cell, o.x, o.y).x - me.g.x, toGlobal(o.cell, o.x, o.y).y - me.g.y) > AgentApi.ATTACK_RUN_UP_M);
     // A portal on the straight line the server's approach runs: the run-up goes round it (the walk keeps out of portals).
-    const portalInWay = this.portalAcross(guid);
+    const portalInWay = this.meleePortal(guid) ?? this.portalAcross(guid);
     // Not when the server swings from here (swingsFromHere): a doorway route to a monster on a step-down 2 m off walked the drop.
-    if (o && o.cell && !this.swingsFromHere(guid) && (far || portalInWay || this.planRoute(toGlobal(o.cell, o.x, o.y), o).length || this.straightStopsShort(o, 2.5))) {
+    if (o && o.cell && (!this.swingsFromHere(guid) || this.meleePortal(guid)) && (far || portalInWay || this.planRoute(toGlobal(o.cell, o.x, o.y), o).length || this.straightStopsShort(o, 2.5))) {
       // Attacked on the way: stop walking and fight (the server's own approach closes the rest).
       void this.runUpTo(guid, { within: 2.5, timeoutMs: 90_000, dropLeavesFellows: true, ...(opts.drop ? { drop: true } : {}) }).then((r) => {
         if ((r.ok || r.attacked) && this.attackTarget === guid && !this.inSight(guid) && !this.host.isDying(guid)) {
@@ -21032,7 +21484,7 @@ export class AgentApi {
     let g: number | null;
     if (container === null || container === undefined) {
       const open = this.host.openContainer();
-      g = open && this.host.object(open.guid) ? open.guid : this.nearby(40).find((o) => o.kind === 'corpse')?.guid ?? null;
+      g = open && this.host.object(open.guid) ? open.guid : this.spentLast(this.nearby(40).filter((o) => o.kind === 'corpse'))[0]?.guid ?? null;
       if (!g) return Promise.resolve({ ok: false, message: 'no corpse nearby' });
     } else {
       const r = this.need(container, 'world', 'corpse or chest', false, true);
@@ -21056,6 +21508,10 @@ export class AgentApi {
     // The server walks you to it in a straight line: round a wall (a corpse over a fence, beyond a building's corner)
     // the planner's way first, as ac_use does (Arwic, 2026-10-15); so too past what the server's 15 s walk covers (ownWalkFirst).
     const lying = this.host.object(guid);
+    // By a portal: to a spot in its reach and clear of the portal (portalSafe; 'act': GDLE and AC1999 pick up within 1 m).
+    if (!opts.stood && lying && this.host.openContainer()?.guid !== guid && this.portalIn(guid, 'act')) {
+      return this.portalSafeFor(guid, 'act', 'the loot').then((s) => (s && !s.ok ? { ok: false, ...(s.attacked ? { attacked: true } : {}), message: `${name} not looted: ${s.message}` } : this.loot(guid, match, decide, { ...opts, walked: true, stood: true })));
+    }
     if (!opts.walked && lying && this.host.openContainer()?.guid !== guid && this.ownWalkFirst(lying, 2, 'use')) {
       return this.walkWithin(this.walkTo(guid, { within: 2, ...AgentApi.ACTION_WALK }), guid, this.actionWalkMs(lying), 'the loot').then((w0) => this.orFromHere(guid, w0, 'use')).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` }));
     }
@@ -21153,6 +21609,11 @@ export class AgentApi {
     // VTank closes a finished corpse by using it again (ACE Container.ActOnUse: a Use of the container you view
     // closes it; the AC1999 server's the same, Container.cpp "actually a close container request").
     const finish = (r: AgentResult): AgentResult => {
+      if (!match && !failed.size && !unnamed.length && !queue.some((i) => !done.has(i.guid)) && /^Corpse of |^Treasure of /.test(name)) {
+        this.lootedCorpses.delete(guid >>> 0);
+        this.lootedCorpses.add(guid >>> 0);
+        if (this.lootedCorpses.size > 200) this.lootedCorpses.delete(this.lootedCorpses.values().next().value!);
+      }
       if (opts.close && isOpen()) this.host.use(guid);
       return r;
     };
@@ -21170,6 +21631,8 @@ export class AgentApi {
         const s = this.selfNow();
         const peaceful = !leftCombat || (s?.combatMode === 'peace' && (!s.serverMode || s.serverMode === 'peace'));
         if (now - start < 1500 || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
+        const by = this.serverWalkPortal(guid, 'act');
+        if (by) return { ok: false, message: `${name} not looted: ${this.portalHeldText(guid, by)}` };
         useSeq = this.seqN;
         useDoneN = this.useDoneN;
         this.host.use(guid);
@@ -21203,7 +21666,7 @@ export class AgentApi {
         const said = AgentApi.OPEN_REFUSED_CODES.has(code) ? AgentApi.OPEN_REFUSED_CODES.get(code) : this.lockedSoundSince(guid, openedAt) ? 'it is locked' : undefined;
         if (said && !takenItems.length) return { ok: false, message: `${name} won't open: ${said}` };
         // A Use the server answered without opening it (its walk there cut short): once more, as a player clicks again.
-        if (uses < 2 && !takenItems.length && now - openedAt > AgentApi.LOOT_REUSE_MS && !this.host.busy()) { this.host.use(guid); uses++; return null; }
+        if (uses < 2 && !takenItems.length && now - openedAt > AgentApi.LOOT_REUSE_MS && !this.host.busy() && !this.serverWalkPortal(guid, 'act')) { this.host.use(guid); uses++; return null; }
         if (now - openedAt > openTimeout) {
           if (takenItems.length || failed.size) return finish(report(false));
           return { ok: false, message: `${name} never opened (too far, someone else's corpse, or locked)${this.saidNote(start)}` };
@@ -21249,6 +21712,8 @@ export class AgentApi {
       if (!isOpen()) {
         // It closed under us (out of range, reset, someone else): open it again for what's left, at most twice.
         const remaining = queue.filter((i) => !done.has(i.guid)).length + [...failed.values()].filter(mayRetry).length;
+        // Carried off it since, with a portal between: not opened again through the portal.
+        if (remaining && reopens < 2 && this.serverWalkPortal(guid, 'act')) return finish(report(false));
         if (remaining && reopens < 2 && !this.host.busy()) {
           reopens++;
           this.trace(`loot: ${name} closed with ${remaining} item(s) left; opening it again`);
@@ -21963,7 +22428,7 @@ export class AgentApi {
       const carried = fresh.length ? this.host.carriedGuids() : new Set<number>();
       for (const o of fresh) if (!carried.has(o.guid)) this.objectAdded(o);
       for (const o of fresh) {
-        if (!o.cell || !o.name.startsWith('Corpse of ')) continue;
+        if (!o.cell || !/^(Corpse|Treasure) of /.test(o.name)) continue;
         this.corpseSeenAt.set(o.guid >>> 0, now);
         if (this.corpseSeenAt.size > 200) this.corpseSeenAt.delete(this.corpseSeenAt.keys().next().value!);
       }

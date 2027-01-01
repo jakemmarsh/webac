@@ -89,6 +89,49 @@ for (const era of ['ac1999', 'eor'] as HitLineText[]) {
       expect(r.message).not.toMatch(/STOPPED/);
     });
 
+    // BUG.routine-loot-misses-same-name-corpse (2027-01-01), the same shape here.
+    it('a namesake\'s corpse that fell on the same spot a moment before is not the one looted', async () => {
+      const OLD = 0x80006013;
+      const t0 = host.objs.get(TARGET)!;
+      const { out } = await settle(api, host, hunt(TARGET), 60_000, (t) => {
+        if (t === 800) host.add({ guid: OLD, name: 'Corpse of Drudge Slinker', itemType: 0x200, x: t0.x, y: t0.y, z: t0.z });
+        if (t === 1000) host.dying.add(TARGET);
+        // ACE Creature_Death.cs Die: the corpse once the death motion has played, then the creature goes.
+        if (t === 2500) { host.objs.delete(TARGET); host.add({ guid: CORPSE, name: 'Corpse of Drudge Slinker', itemType: 0x200, x: t0.x, y: t0.y, z: t0.z }); }
+      });
+      expect(out!.message).toMatch(/loot \(corpse #80006003\)/);
+      expect(host.sent).not.toContain('use 80006013');
+    });
+
+    it('an attack by name takes the live one over a nearer one in its death motion; with only that one, it is dead', async () => {
+      host.dying.add(TARGET);
+      run(api, host, 100, { physics: false });
+      expect(api.attack('Drudge Slinker').message).toMatch(/is dead/);
+      host.add({ guid: THIRD, name: 'Drudge Slinker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 3, z: host.me.z, level: 5 });
+      run(api, host, 100, { physics: false });
+      expect(api.attack('Drudge Slinker').ok).toBe(true);
+      expect(host.sent.filter((x) => x.startsWith('attack ')).every((x) => x.startsWith('attack 80006005'))).toBe(true);
+    });
+
+    it('loot by name, or the nearest, takes the corpse not looted yet over a nearer looted one', async () => {
+      const A = 0x80006021, B = 0x80006022;
+      const at = (guid: number, dy: number) => host.add({ guid, name: 'Corpse of Drudge Slinker', itemType: 0x200, objectDescFlags: 0x2000, x: host.me.x, y: host.me.y + dy, z: host.me.z });
+      host.use = (g: number) => { host.sent.push(`use ${g.toString(16)}`); host.container = { guid: g, items: [] }; return true; };
+      const loot = (api.surface() as unknown as { loot: (t: string | null) => Promise<AgentResult> }).loot;
+      at(A, 1);
+      await settle(api, host, loot('Corpse of Drudge Slinker'), 30_000);
+      expect(host.sent).toContain('use 80006021');
+      host.container = null;
+      at(B, 2.5);
+      await settle(api, host, loot('Corpse of Drudge Slinker'), 30_000);
+      expect(host.sent).toContain('use 80006022');
+      // Both looted: the nearest, as ever.
+      host.container = null;
+      host.sent.length = 0;
+      await settle(api, host, loot(null), 30_000);
+      expect(host.sent).toContain('use 80006021');
+    });
+
     it('a second attacker stops it AT ONCE: the attack is broken off, nothing is looted, the answer names it', async () => {
       const { out, took } = await settle(api, host, hunt(TARGET), 60_000, (t) => {
         if (t === 500) hitBy('Drudge Slinker', 5);

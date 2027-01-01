@@ -114,6 +114,12 @@ export function spellsOnItem(d: FigureSource): number[] {
   return (d.spellIds ?? []).filter((id) => { const m = MODS.get(id); return !!m && marked(d, m.key) === true && !byAura.has(m.key); });
 }
 
+/** Whether the figure an item spell changes is marked as enchanted; undefined: no such spell, figure or mask, so it can't be told. */
+export function itemSpellMarked(d: FigureSource, id: number): boolean | undefined {
+  const m = MODS.get(id);
+  return m && shownOf(d, m.key) !== undefined ? marked(d, m.key) : undefined;
+}
+
 /** The appraisal with {@link spellsOnItem} as its active list (Mag-Tools' mana tracker). */
 export function withSpellsOnItem<T extends FigureSource>(d: T | undefined): T | undefined {
   return d && !d.activeSpellIds?.length ? { ...d, activeSpellIds: spellsOnItem(d) } : d;

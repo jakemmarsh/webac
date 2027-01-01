@@ -28,12 +28,14 @@
  * through the UI's own paths. Spell families are built once per spell table,
  * so each era's own table decides what exists.
  */
+import { sameExam } from '../itemRecord.ts';
+import type { GearSpellsOff } from '../types.ts';
 import { PropertyInt, VT_DAMAGE, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
 import { AgentApi, boltPlaceText, type BoltRoam, type BoltStep } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
 import { mapCoordsText } from '../RoutineEngine.ts';
 import type { AgentItem, AgentResult, AgentSpell } from '../types.ts';
-import { buffTimeText } from '../format.ts';
+import { buffTimeText, gearOffAdvice } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, indexMonsterTable, matchMonsterRow, outOfAmmo, petUnusable, planCombat, planPet, type CombatAction, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
@@ -1201,7 +1203,7 @@ export class VtMacro {
     const t = this.now();
     for (const [g, u] of this.usedStones) {
       const d = this.api.itemData(g);
-      if (!this.api.inventory().some((i) => i.guid === g) || (d && d !== u.data)) this.usedStones.delete(g);
+      if (!this.api.inventory().some((i) => i.guid === g) || (d && !(sameExam(d, u.data) && (d.int[107] ?? 0) === u.mana))) this.usedStones.delete(g);
       else if (!u.asked && t - u.at >= 2000) { u.asked = true; void this.api.appraise(g, { quiet: true }); }
       else if (u.asked && t - u.at >= 15_000) { u.at = t; u.asked = false; }
     }
@@ -1210,6 +1212,8 @@ export class VtMacro {
     const worn = this.api.inventory().filter((i) => i.where === 'equipped');
     if (this.now() - this.manaLookAt > 90_000) { this.manaLookAt = this.now(); for (const w of worn) void this.api.appraise(w.guid, { quiet: true }); }
     // "At or below" the percentage (VTank's RefillWornMana-Item-ManaPercent).
+    const off = this.spellsOffNote();
+    if (off) return off;
     const low = worn.find((w) => { const d = this.api.itemData(w.guid); const cur = d?.int[107]; const max = d?.int[108]; return cur !== undefined && max ? (cur / max) * 100 <= pct : false; });
     if (!low) return null;
     const listed = this.items(p.vtank.consumables).filter((i) => !i.equipped);
@@ -1227,16 +1231,45 @@ export class VtMacro {
       // The worn items' mana will change: look again in 2 s.
       this.manaUsedAt = this.now();
       this.manaLookAt = this.manaUsedAt - 88_000;
-      this.usedStones.set(stone.guid, { at: this.now(), data: this.api.itemData(stone.guid), asked: false });
-      return this.api.useCarried(stone.guid, 'self');
+      const data = this.api.itemData(stone.guid);
+      this.usedStones.set(stone.guid, { at: this.now(), data, mana: data?.int[107] ?? 0, asked: false });
+      // On yourself it fills everything worn; the AC1999 server takes one item only (ManaStone.cpp DoUseWithResponse).
+      return this.api.useCarried(stone.guid, this.api.stoneOnSelf() ? 'self' : low.guid);
     } };
   }
+  /**
+   * A worn piece whose own spells are off though it holds mana again: said once in the log. VirindiTank's refill pours and
+   * never takes a piece off to put it back on, so nothing is re-worn here; but the server turns the spells on only at a
+   * wield, and a refilled piece looked as good as on (BUG.agent-gear-spells-off-unsaid). Ten seconds first: ClassicACE's
+   * CustomDM turns them back on itself at its next mana tick.
+   */
+  private spellsOffNote(): VtStep | null {
+    const t = this.now();
+    if (t - this.spellsOffLookAt < 3000) return null;
+    this.spellsOffLookAt = t;
+    const { items, refillWakes } = this.api.gearSpellsOff();
+    const due = items.filter((m) => m.mana && m.mana.cur > 0);
+    for (const g of [...this.spellsOffSince.keys()]) if (!due.some((m) => m.guid === g)) this.spellsOffSince.delete(g);
+    const say: GearSpellsOff[] = [];
+    for (const m of due) {
+      const s = this.spellsOffSince.get(m.guid) ?? { at: t, said: false };
+      if (!s.said && t - s.at >= 10_000) { s.said = true; say.push(m); }
+      this.spellsOffSince.set(m.guid, s);
+    }
+    if (!say.length) return null;
+    const message = `the spells of ${say.map((m) => `${m.name}${m.need ? ` (${m.need})` : ''}`).join(', ')} are off though ${say.length > 1 ? 'they hold' : 'it holds'} mana: ${gearOffAdvice(say, refillWakes)}`;
+    this.api.routineEvent(message);
+    return { label: 'mana', note: true, run: async () => ({ ok: true, message }) };
+  }
+  private spellsOffLookAt = -Infinity;
+  /** Worn pieces off though refilled: since when, and whether the log has it. */
+  private spellsOffSince = new Map<number, { at: number; said: boolean }>();
   /** "Out of mana charges" was said, and none has been carried since. */
   private manaOutSaid = false;
   /** When a stone or charge was last used (the worn items' mana is looked at again before the next). */
   private manaUsedAt = -Infinity;
   /** Mana stones used on you, waiting for the examination that says whether they still hold mana. */
-  private usedStones = new Map<number, { at: number; data: unknown; asked: boolean }>();
+  private usedStones = new Map<number, { at: number; data: { at?: number } | null; mana: number; asked: boolean }>();
 
   /** Pet range (metres): Monster Range, or Custom Pet Range with PetRangeMode 1. */
   static petRange(settings: Record<string, string | number | boolean>): number {

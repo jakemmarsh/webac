@@ -7,11 +7,17 @@
  *    (ManaStone.SetUiEffect), and the old examination won over it;
  * 3. refilling worn armor that still had mana said its spells "went off when its mana ran out": ACE lists only the
  *    strongest spell of a category on an item (GetEnchantmentsTopLayer), so its own Bane under a cast one was unlisted.
+ *
+ * BUG.agent-gear-spells-off-unsaid (2027-01-01): eight worn pieces' cantrips were off for 1 h 40 min with nothing said.
+ * ACE takes an emptied item's spells off and a refill does not put them back (only a wield does); the tools knew it from
+ * the one "is out of Mana." line alone, which a reload or a look during a relog lost.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
-import { formatInventory } from '../packages/renderer/src/agent/format.ts';
-import { noteStatUpdate, type AgentAppraisal } from '../packages/renderer/src/agent/itemRecord.ts';
+import { formatInventory, formatObservation } from '../packages/renderer/src/agent/format.ts';
+import { noteStatUpdate, sameExam, withPublicDescription, type AgentAppraisal } from '../packages/renderer/src/agent/itemRecord.ts';
+import { restoreAppraisals } from '../packages/renderer/src/agent/appraisalKeep.ts';
+import { ALL_MODULES_OFF, emptyVtankData } from '../packages/shared/src/routines/index.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 const STONE = 0x80000101, LOAFERS = 0x80000102, GEM = 0x80000103;
@@ -140,5 +146,241 @@ describe('noteStatUpdate: an examination follows the server\'s later word', () =
     expect(r.get(1)!.int).toEqual({ [CUR_MANA]: 700, [STRUCTURE]: 49 });
     expect(noteStatUpdate(r, 1, 28, 300, 0x2)).toBe(false);
     expect(noteStatUpdate(r, 2, CUR_MANA, 700, 0x2)).toBe(false);
+  });
+});
+
+describe('a worn item whose own spells are off is known from the item (BUG.agent-gear-spells-off-unsaid)', () => {
+  const RING = 0x80000201, WATCH = 0x80000202, VEST = 0x80000203;
+  const COORD = 21, FOCUS = 22, IMPEN = 23, COORD_BUFF = 24, PROC = 25, BOLT = 26, WARD = 27;
+  const table = new Map([
+    [COORD, 'Major Coordination', 100, 1, 300], [FOCUS, 'Major Focus', 101, 1, 300], [IMPEN, 'Major Impenetrability', 102, 3, 300],
+    [COORD_BUFF, 'Coordination Self VIII', 100, 1, 400], [PROC, 'Cloaked in Skill', 103, 1, 300], [BOLT, 'Flame Bolt VI', 104, 2, 250], [WARD, 'Major Flame Ward', 105, 1, 300],
+  ].map(([id, name, category, school, power]) => [id as number, { name: name as string, desc: '', category: category as number, school: school as number, bitfield: id === BOLT ? 0 : 0x4, power: power as number, ...(id === BOLT ? {} : { duration: 1800 }) }]));
+  type Exam = ReturnType<typeof data> & { at: number; failed?: boolean };
+  /** What the server would answer now: mana, own spells, spells listed on the item. */
+  let items: Map<number, { cur: number; max: number; own: number[]; on: number[]; did?: Record<number, number>; int?: Record<number, number>; failed?: boolean }>;
+  let store: Map<number, Exam>;
+  const examine = (g: number): void => {
+    const i = items.get(g);
+    if (i) store.set(g, { ...data({ 107: i.cur, 108: i.max, ...i.int }, i.own, i.on), did: i.did ?? {}, at: host.t, ...(i.failed ? { failed: true } : {}) } as Exam);
+  };
+  const lit = (...ids: number[]): void => { host.buffs = ids.map((id) => ({ name: table.get(id)!.name, remaining: id === COORD_BUFF ? 900 : -1, spellId: id, beneficial: true })) as never; };
+  const look = (): string => formatObservation(api.observe({}));
+  const off = (): number[] => api.gearSpellsOff().items.map((m) => m.guid);
+  const gearEvents = (): string[] => api.eventsSince(0).filter((e) => e.type === 'gear').map((e) => e.text);
+  const extra = (o: Record<string, unknown>): void => { Object.assign(host, o); };
+  const quiet = (ms: number): void => run(api, host, ms, { physics: false });
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    store = new Map();
+    items = new Map([
+      [RING, { cur: 480, max: 500, own: [COORD], on: [] }],
+      [WATCH, { cur: 480, max: 500, own: [FOCUS], on: [] }],
+      [VEST, { cur: 480, max: 500, own: [IMPEN, WARD], on: [IMPEN] }],
+    ]);
+    host.inv = [
+      { guid: RING, name: 'Ring', where: 'equipped', itemType: 0x8 }, { guid: WATCH, name: 'Pocket Watch', where: 'equipped', itemType: 0x8 },
+      { guid: VEST, name: 'Vest', where: 'equipped', itemType: 0x2 }, { guid: STONE, name: 'Mana Stone', where: 'main pack', itemType: MANA_STONE, uiEffects: 0x1 },
+    ];
+    lit(COORD, FOCUS, WARD);
+    extra({
+      spellTableData: () => ({ spells: table }),
+      // As the page: a quiet appraisal's answer comes a moment later, and every read builds a new object.
+      appraise: (g: number, q?: boolean) => { host.appraiseCalls.push({ guid: g, quiet: !!q }); setTimeout(() => examine(g), 150); },
+      appraisalData: (g: number) => { const d = store.get(g); return d ? withPublicDescription(d as never, { itemType: 1 }) : null; },
+    });
+    for (const g of items.keys()) examine(g);
+    quiet(1000);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('everything on: no line, no event, no mark, however long', () => {
+    for (let i = 0; i < 10; i++) { quiet(60_000); expect(look()).not.toMatch(/gear (?:out of|with its)/); }
+    expect(gearEvents()).toEqual([]);
+    expect(formatInventory(api.inventory())).not.toMatch(/spells are O/);
+  });
+
+  it('a page that never saw the out-of-mana line: said after a second look at it, with one event, until it is worn again', async () => {
+    lit(FOCUS, WARD); // the ring's cantrip is off; it was refilled since
+    expect(look()).not.toMatch(/gear with its spells/);
+    quiet(10_000);
+    expect(look()).toMatch(/gear with its spells OFF, though it has mana: Ring #80000201 \(mana 480\/500; off: Major Coordination\): the server turns them back on only when it is wielded again with mana in it: ac_unequip Ring, then ac_equip it\. If they stay off/);
+    expect(formatInventory(api.inventory())).toMatch(/Ring .*mana 480\/500, its spells are OFF/);
+    quiet(120_000);
+    look();
+    expect(gearEvents()).toEqual([expect.stringMatching(/^the spells of your Ring #80000201 \(.*\) are off: .*ac_unequip Ring/)]);
+    // Taken off and worn again by hand: on.
+    lit(COORD, FOCUS, WARD);
+    for (let i = 0; i < 5; i++) { quiet(20_000); look(); }
+    expect(off()).toEqual([]);
+  });
+
+  it('a look while a relog has the worn list empty, or part filled, forgets nothing; a piece in the pack is done with', () => {
+    // Its last appraisal still says 480: the server's word that it is empty is newer.
+    items.get(RING)!.cur = 0; lit(FOCUS, WARD);
+    api.pushChat('Your Ring is out of Mana.', 0x11);
+    expect(off()).toEqual([RING]);
+    const inv = host.inv;
+    host.inv = []; look();
+    host.inv = inv.filter((i) => i.guid !== RING); look();
+    host.inv = inv;
+    expect(look()).toMatch(/gear out of mana \(its spells are off\): Ring/);
+    host.inv = inv.map((i) => (i.guid === RING ? { ...i, where: 'main pack' } : i));
+    expect(off()).toEqual([]);
+  });
+
+  it('says nothing when it can\'t be told', () => {
+    const quietly = (why: string): void => { for (let i = 0; i < 4; i++) { quiet(15_000); expect(look(), why).not.toMatch(/gear (?:out of|with its)/); } expect(gearEvents(), why).toEqual([]); };
+    const only = (g: number, over: Partial<NonNullable<ReturnType<typeof items.get>>>): void => { items = new Map([[g, { ...items.get(g)!, ...over }]]); host.inv = host.inv.filter((i) => i.guid === g); examine(g); };
+    const all = new Map(items), inv = host.inv;
+    const reset = (): void => { items = new Map(all); host.inv = inv; api = new AgentApi(host); };
+    lit(COORD_BUFF); only(RING, {}); quietly('a stronger buff of the category covers it');
+    reset(); lit(); only(RING, { max: 0 }); quietly('no mana pool');
+    reset(); only(RING, { own: [PROC], did: { 55: PROC } }); quietly('a proc');
+    reset(); only(RING, { own: [COORD], did: { 28: COORD } }); quietly('cast on use');
+    reset(); only(RING, { own: [BOLT] }); quietly('no enchantment');
+    reset(); only(RING, { own: [COORD, 999] }); quietly('a spell the table does not know');
+    reset(); only(RING, { failed: true }); quietly('a failed appraisal');
+    reset(); only(RING, { own: [IMPEN] }); quietly('an item spell on jewelry: the server lists none there');
+    reset(); only(VEST, { own: [IMPEN], on: [], int: { 36: 9999 } }); quietly('unenchantable');
+    reset(); extra({ spellTableData: () => null }); only(RING, {}); quietly('no spell table');
+  });
+
+  it('a wield or login whose enchantments come a moment later is no alarm', () => {
+    lit(); look(); quiet(3000); look();
+    lit(COORD, FOCUS, WARD); quiet(60_000); look();
+    expect(gearEvents()).toEqual([]);
+  });
+
+  it('two worn pieces with the same cantrip: its being on you does not vouch for either, their other spells do', () => {
+    items.get(RING)!.own = [COORD, WARD]; items.get(WATCH)!.own = [COORD, FOCUS]; items.delete(VEST);
+    host.inv = host.inv.filter((i) => i.guid !== VEST);
+    examine(RING); examine(WATCH);
+    lit(COORD, FOCUS); // the watch is on, the ring is not
+    look(); quiet(40_000); look();
+    expect(off()).toEqual([RING]);
+  });
+
+  it('a requirement you don\'t meet is named, and no re-wield is promised', () => {
+    extra({ skillList: () => [{ id: 14, name: 'Arcane Lore', training: 'trained', base: 100, buffed: 100 }] });
+    items.get(RING)!.int = { 109: 250 }; lit(FOCUS, WARD); examine(RING);
+    look(); quiet(40_000);
+    const line = look().split('\n').find((l) => l.startsWith('gear with its spells OFF'))!;
+    expect(line).toMatch(/Ring needs 250 Arcane Lore, which you don't have/);
+    expect(line).not.toMatch(/ac_equip/);
+  });
+
+  const pour = (then: () => void): void => answer('The Mana Stone gives 3,912 points of mana to the following items: Ring, Pocket Watch, Vest.\nYour items are fully charged.', then);
+  const fill = (): void => { for (const i of items.values()) i.cur = i.max; };
+
+  it('a pour on yourself names the pieces still off and the re-wield; nothing extra when all are on', async () => {
+    lit(WARD);
+    pour(fill);
+    const m = (await settle(api.useOnReported(STONE, 'self'), 30_000))!.message;
+    expect(m).toMatch(/Your items are fully charged\.\n {2}\(spells still OFF on 2 worn pieces: Ring #80000201 \(mana 500\/500; off: Major Coordination\), Pocket Watch #80000202 \(mana 500\/500; off: Major Focus\): .*ac_unequip, then ac_equip each\./);
+    expect(look()).toMatch(/gear with its spells OFF, though it has mana: Ring/);
+    lit(COORD, FOCUS, WARD);
+    const on = (await settle(api.useOnReported(STONE, 'self'), 30_000))!.message;
+    expect(on).toMatch(/Your items are fully charged\.$/);
+    expect(off()).toEqual([]);
+  });
+
+  it('a refill of one piece that went off long before says OFF, not "a proc"', async () => {
+    lit(FOCUS, WARD);
+    answer('The Mana Stone gives 20 points of mana to the Ring.', fill);
+    expect((await settle(api.useOnReported(STONE, RING), 30_000))?.message).toMatch(/Ring now: mana 500\/500; its spells are OFF: Major Coordination[\s\S]*ac_unequip Ring, then ac_equip it/);
+  });
+
+  it('ClassicACE\'s CustomDM turns them back on itself: no re-wield advised', async () => {
+    items.get(RING)!.cur = 0; examine(RING); lit(FOCUS, WARD);
+    api.pushChat('Your Ring is out of Mana.', 0x11);
+    pour(() => { fill(); setTimeout(() => { lit(COORD, FOCUS, WARD); api.pushChat('You now meet the requirements to activate the Ring!', 0x11); }, 4000); });
+    expect((await settle(api.useOnReported(STONE, 'self'), 30_000))?.message).toMatch(/Your items are fully charged\.$/);
+    expect(off()).toEqual([]);
+    // It is known from then on: the next time, the advice is the refill alone.
+    items.get(RING)!.cur = 0; examine(RING); lit(FOCUS, WARD);
+    api.pushChat('Your Ring is out of Mana.', 0x11);
+    expect(gearEvents().at(-1)).not.toMatch(/worn again/);
+    const line = look().split('\n').find((l) => l.startsWith('gear out of mana'))!;
+    expect(line).toMatch(/turns its spells back on by itself/);
+    expect(line).not.toMatch(/ac_equip/);
+  });
+
+  it('CustomDM turning a piece off for a requirement: said once, and never a re-wield', () => {
+    lit(FOCUS, WARD);
+    api.pushChat('You no longer meet the requirements to activate the Ring!', 0x11);
+    look(); quiet(60_000);
+    const line = look().split('\n').find((l) => l.startsWith('gear with its spells OFF'))!;
+    expect(line).toMatch(/you no longer meet its activation requirements.*turns them back on by itself once you meet/);
+    expect(line).not.toMatch(/ac_equip/);
+    expect(gearEvents()).toHaveLength(1);
+  });
+
+  it('GDL lists no spells on an item: an unmarked figure is off, and no wait for the spells to come back', async () => {
+    vi.spyOn(host as unknown as { fallServer: unknown }, 'fallServer', 'get').mockReturnValue(() => 'gdle');
+    lit(WARD, FOCUS);
+    pour(fill);
+    const t0 = host.t;
+    expect((await settle(api.useOnReported(STONE, 'self'), 30_000))?.message).toMatch(/spells still OFF on 1 worn piece: Ring/);
+    expect(host.t - t0).toBeLessThan(4000);
+  });
+
+  it('AC1999 stones work on one item only: yourself is refused with that, and the refill line does not offer it', async () => {
+    extra({ manaStoneOnSelf: () => false });
+    const r = await settle(api.useOnReported(STONE, 'self'));
+    expect(r?.ok).toBe(false);
+    expect(r?.message).toMatch(/works on one item at a time/);
+    expect(host.sent.filter((s) => s.startsWith('usewith'))).toEqual([]);
+    api.pushChat('Your Ring is low on Mana.', 0x11);
+    expect(look()).toMatch(/refill: ac_use_on a charged stone on it \(target= the item\):/);
+  });
+
+  it('the spells an emptied item takes with it are no buffs to recast; one of yours is', () => {
+    api.pushChat('Your Ring is out of Mana.', 0x07);
+    api.pushChat('Major Coordination has expired.', 0x07);
+    api.pushChat('Coordination Self VIII has expired.', 0x07);
+    expect(api.eventsSince(0).filter((e) => e.type === 'buff-expired').map((e) => e.text)).toEqual([expect.stringMatching(/^your Coordination Self VIII has expired/)]);
+  });
+
+  it('worn mana is read again every five minutes on a page that builds a new record each read, and its time left runs down', () => {
+    extra({ agentAttached: () => true });
+    const asks = (): number => host.appraiseCalls.filter((c) => c.guid === RING).length;
+    look(); quiet(1000); look();
+    const n = asks();
+    quiet(60_000); look();
+    expect(asks()).toBe(n);
+    quiet(AgentApi.GEAR_MANA_REREAD_MS); look();
+    expect(asks()).toBe(n + 1);
+  });
+
+  it('the macro\'s refill logs the pieces left off, once; on AC1999 its stone goes on the low item', async () => {
+    const v = emptyVtankData();
+    v.consumables = ['Mana Stone'];
+    const profile = { name: 'VT', modules: { ...ALL_MODULES_OFF, inventory: true }, initialState: 'Default', states: [{ name: 'Default', rules: [] }], loot: [], buffSets: [], routes: [], macro: true, vtank: v, settings: { EnableBuffing: false, AutoStack: false, AutoFellowManagement: false } };
+    lit(FOCUS, WARD);
+    api.routine.start(profile as never);
+    await settle(new Promise(() => {}), 60_000);
+    const said = (): string[] => api.eventsSince(0).filter((e) => e.type === 'routine' && /are off though/.test(e.text)).map((e) => e.text);
+    expect(said()).toEqual([expect.stringMatching(/^the spells of Ring are off though it holds mana: .*ac_unequip Ring, then ac_equip it/)]);
+    extra({ manaStoneOnSelf: () => false });
+    items.set(STONE, { cur: 900, max: 0, own: [], on: [] }); examine(STONE);
+    items.get(WATCH)!.cur = 10; examine(WATCH);
+    await settle(new Promise(() => {}), 3000);
+    expect(host.sent).toContain(`usewith ${STONE.toString(16)} ${WATCH.toString(16)}`);
+    api.routine.stop();
+  });
+});
+
+describe('sameExam: one examination, however often its record is built', () => {
+  it('by arrival time; without one, by object; restored ones are of unknown age', () => {
+    const a = { ...data({ 107: 5 }), string: {}, at: 100 } as unknown as AgentAppraisal;
+    expect(sameExam(withPublicDescription(a, { itemType: 1 }), withPublicDescription(a, { itemType: 1 }))).toBe(true);
+    expect(sameExam(a, { ...a, at: 101 })).toBe(false);
+    expect(sameExam({}, {})).toBe(false);
+    expect(sameExam(null, null)).toBe(true);
+    const store = new Map<number, AgentAppraisal>();
+    restoreAppraisals(store, JSON.stringify({ v: 1, rows: [[7, { ...a, at: undefined }]] }), () => true);
+    expect(store.get(7)!.at).toBe(-Infinity);
   });
 });

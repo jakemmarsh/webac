@@ -61,7 +61,7 @@ export class LootExtras {
   async describe(guid: number, st: Settings): Promise<void> {
     const reply = await Promise.race([this.api.appraise(guid, { quiet: true }), sleep(describeWaitMs(st)).then(() => null)]);
     const data = (reply?.data ?? this.api.itemData(guid)) as { string?: Record<number, string> } | null | undefined;
-    const text = data?.string?.[16] ?? (reply?.ok ? /^Killed by [^\n]*?\./m.exec(reply.message)?.[0] : undefined);
+    const text = data?.string?.[16] ?? (reply?.ok ? /^Killed by [^\n]*/m.exec(reply.message)?.[0] : undefined);
     this.book.describe(guid, text ?? null, this.now());
   }
 

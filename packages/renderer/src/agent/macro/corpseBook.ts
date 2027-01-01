@@ -186,6 +186,11 @@ export class CorpseBook {
   /** How many looks for its description came back empty. */
   descriptionTries(g: number): number { return this.entries.get(g)?.descriptionTries ?? 0; }
 
+  /** Its description says it generated a rare. */
+  isRare(g: number): boolean { return this.entries.get(g)?.rare === true; }
+
+  /** Done with for good: looted (or found empty), or refused for good. */
+  done(g: number): boolean { const e = this.entries.get(g); return !!e && (!!e.done || !!e.never); }
   /** Looted (or found empty): never again while it is remembered. */
   complete(g: number, now: number): void { const e = this.entry(g, now); e.done = true; e.openTries = 0; e.blacklistedAt = undefined; }
   /**

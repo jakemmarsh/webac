@@ -1517,6 +1517,8 @@ export const BOLT_ENDS = ['explode', 'state', 'delete', 'flying'] as const;
 const BOLT_MS = ['wordsMs', 'compsMs', 'manaMs', 'doneMs', 'turnMs', 'gestureMs', 'movedAgoMs', 'echoAgoMs', 'boltMs', 'launchMs', 'explodeMs', 'stateMs', 'deleteMs', 'lifeMs', 'sincePortalMs', 'sinceFailMs', 'pageLagMs', 'sincePressMs', 'sinceDoneMs', 'sinceUseMs', 'srvStanceMs'] as const;
 const BOLT_COUNTS = ['row', 'overlap', 'manaSent', 'manaLow', 'manaEnd', 'turns', 'gestures', 'movesAfter', 'bolts', 'otherBolts', 'loneLaunches', 'loneExplodes', 'nearCreatures', 'nearCorpses', 'lineCreatures', 'lineCorpses', 'owed', 'usesAfter'] as const;
 const BOLT_METRES = ['distM', 'targetMovedM', 'echoM', 'boltM', 'flownM', 'endTargetM', 'otherM'] as const;
+/** Where the bolt was made and ended, from the landblock's corner (renderer BoltOutcomeReporter). An older client never sends them. */
+const BOLT_SPOT = ['fromX', 'fromY', 'fromZ', 'endX', 'endY', 'endZ'] as const;
 const BOLT_FLAGS = ['agent', 'hidden', 'drained', 'stopSent', 'boltEthereal'] as const;
 
 export interface ClientBoltEvent extends WorldIds,
@@ -1527,6 +1529,7 @@ export interface ClientBoltEvent extends WorldIds,
   spellId: number | null; cell: string | null; monster: string | null;
   dzM: number | null; boltDzM: number | null; endTargetDzM?: number | null; dyingM?: number | null; otherToTarget: number | null; otherToUs: number | null;
   launchPitchDeg?: number | null; launchOffDeg?: number | null; launchTargetM?: number | null; launchTargetDzM?: number | null;
+  fromX?: number | null; fromY?: number | null; fromZ?: number | null; endX?: number | null; endY?: number | null; endZ?: number | null;
   movedKind: string | null; faceOffDeg: number | null; echoOffDeg: number | null;
   boltEnd: typeof BOLT_ENDS[number] | null;
   stance: string | null; srvStance: string | null;
@@ -1554,6 +1557,7 @@ export function sanitizeClientBolt(body: unknown): ClientBoltEvent | null {
     ...each(BOLT_MS, (v) => uint(v, SESSION_MS)),
     movedKind: match(b.movedKind, /^[a-z0-9_.+-]{1,12}$/i),
     ...('launchPitchDeg' in b ? { launchPitchDeg: metres(b.launchPitchDeg, 90, 1), launchOffDeg: uint(b.launchOffDeg, 180), launchTargetM: typeof b.launchTargetM === 'number' && b.launchTargetM < 0 ? null : metres(b.launchTargetM, FAR_M, 1), launchTargetDzM: metres(b.launchTargetDzM, FAR_M, 1) } : {}),
+    ...('endX' in b ? each(BOLT_SPOT, (v) => metres(v, FAR_M, 1)) : {}),
     faceOffDeg: uint(b.faceOffDeg, 180), echoOffDeg: uint(b.echoOffDeg, 180),
     boltEnd: pick(b.boltEnd, BOLT_ENDS),
     stance: match(b.stance, /^[0-9a-f]{1,4}$/), srvStance: match(b.srvStance, /^[0-9a-f]{1,4}$/),

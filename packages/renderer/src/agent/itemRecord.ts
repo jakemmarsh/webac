@@ -128,6 +128,17 @@ export function withPublicDescription(rec: AgentAppraisal, pub: PublicDescriptio
   return { ...rec, int, did, float };
 }
 
+/**
+ * Whether two looks at an item's record are of one and the same examination. Never by object: the page builds a new one
+ * on every read ({@link withPublicDescription}), so an "is it a new object" test took a stale examination for the answer
+ * just asked for, and worn gear's mana was dated "now" at every look and never read again (BUG.agent-gear-spells-off-unsaid).
+ * A record with no arrival time (a host that keeps one object each) is told by the object.
+ */
+export function sameExam(a: { at?: number } | null | undefined, b: { at?: number } | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.at !== undefined && b.at !== undefined ? a.at === b.at : a === b;
+}
+
 /** PropertyInt ItemCurMana, UiEffects and Structure; ItemType ManaStone (ACE PropertyInt.cs, ItemType.cs). */
 const ITEM_CUR_MANA = 107, UI_EFFECTS = 18, STRUCTURE = 92, ITEM_TYPE_MANA_STONE = 0x80000;
 

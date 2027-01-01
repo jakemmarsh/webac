@@ -302,15 +302,14 @@ describe('GameUI: the shared character panel prices and raises a 1999 attribute,
     expect(serverSpend({ raises: 15, invested: T[15] }, expected, T).raises).toBe(16);
   });
 
-  it('end of retail (and Dark Majesty) keep "Strength 80+" with the value green: no 1999 runs', () => {
+  it('end of retail (and Dark Majesty) read "Strength: 80 (+15)", the (+15) green (gmAttributeUI::DisplaySelectionFooter_Attribute @ 0049d280)', () => {
     const T = curve(240);
     const g = gui(T, []);
     expect(g.statLineTextKind).toBe('eor');
     g.syncFromPlayerState(buffedPlayer(T));
     g.selectedStatRow = { kind: 'attribute', id: 1 };
     const model = g.statFooterModel('attributes');
-    expect(model.titleRuns).toBeUndefined();
-    expect([model.title, model.value, model.tone]).toEqual(['Strength', '80+', 'buffed']);
+    expect(model.titleRuns).toEqual([{ text: 'Strength: 80', colorIndex: 0 }, { text: ' (+15)', colorIndex: 1 }]);
   });
 });
 

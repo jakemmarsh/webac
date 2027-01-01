@@ -347,6 +347,174 @@ describe('which corpses the macro loots', () => {
   });
 });
 
+// BUG.routine-loot-misses-same-name-corpse (2027-01-01): ACE makes the corpse once the death motion has played
+// (Creature_Death.cs Die → CreateCorpse), 1–2 s after the kill. A looted corpse of the same monster still lying there
+// stood in for it: no wait, and the kill counted as looked for.
+for (const macro of [true, false]) {
+  describe(`a fresh kill beside an older corpse of the same name (${macro ? 'the macro' : 'rules'})`, () => {
+    let host: FakeHost;
+    let api: AgentApi;
+    const tick = async (ms: number) => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
+    const uses = (g: number) => host.sent.filter((x) => x === `use ${g.toString(16)}`).length;
+    const looks = () => api.routine.history().filter((h) => /loot-nearby/.test(h)).length;
+    const wraith = (guid: number, x = 80, y = 22) => host.add({ guid, name: 'Shadow Wraith', itemType: 0x10, objectDescFlags: 0x10, x, y });
+    const corpse = (guid: number, x = 80, y = 22, killer: string | null = 'Claude Test') => {
+      host.add({ guid, name: 'Corpse of Shadow Wraith', objectDescFlags: 0x2000, x, y });
+      if (killer) host.appraisals.set(guid, `Corpse of Shadow Wraith\nKilled by ${killer}.`);
+    };
+    /** Fought until its death motion, then gone. */
+    const kill = async (g: number) => {
+      for (let i = 0; i < 100 && !host.sent.some((x) => x.startsWith(`attack ${g.toString(16)}`)); i++) await tick(100);
+      expect(host.sent.some((x) => x.startsWith(`attack ${g.toString(16)}`)), api.routine.history().join('\n')).toBe(true);
+      host.pending = false;
+      host.dying.add(g);
+      await tick(300);
+      host.objs.delete(g);
+    };
+    const start = (settings: Record<string, string | number | boolean> = {}) => api.routine.start(corpseProfile({ 'CorpseApproachRange-Max': 12, ...settings }, macro ? {} : {
+      macro: false,
+      states: [{ name: 'Hunt', rules: [
+        { label: 'Fight', when: [{ kind: 'monster-within', meters: 40 }], do: [{ kind: 'attack-nearest', meters: 40 }, { kind: 'loot-nearby', meters: 12 }] },
+        { label: 'Loot', when: [{ kind: 'always' }], do: [{ kind: 'loot-nearby', meters: 12 }] },
+      ] }],
+    }));
+    /** The first kill, looted, its corpse lying 9.4 m off. */
+    const firstLooted = async () => {
+      start();
+      wraith(0x80009001, 80, 29.4);
+      await kill(0x80009001);
+      corpse(0x80009101, 80, 29.4);
+      await tick(15_000);
+      expect(uses(0x80009101), api.routine.history().join('\n')).toBe(2); // opened, and closed when done
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      host = new FakeHost();
+      api = new AgentApi(host);
+      host.use = (g: number) => { host.sent.push(`use ${g.toString(16)}`); host.container = host.container?.guid === g ? null : { guid: g, items: [] }; return true; };
+      // The walk to a corpse is not under test.
+      (api as unknown as { walkTo: () => Promise<{ ok: boolean; message: string }> }).walkTo = () => Promise.resolve({ ok: true, message: 'there' });
+    });
+    afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+
+    it('the fresh corpse is waited for and looted, the old one is not opened again', async () => {
+      await firstLooted();
+      wraith(0x80009002);
+      await kill(0x80009002);
+      await tick(1500);
+      corpse(0x80009102, 80, 21.7);
+      await tick(15_000);
+      expect(uses(0x80009102), api.routine.history().join('\n')).toBe(2);
+      expect(uses(0x80009101)).toBe(2);
+    });
+
+    it('a corpse already there is looted at once, however many old ones lie about', async () => {
+      await firstLooted();
+      wraith(0x80009002);
+      await kill(0x80009002);
+      corpse(0x80009102, 80, 21.7);
+      const t0 = host.t;
+      for (let i = 0; i < 100 && !uses(0x80009102); i++) await tick(100);
+      expect(host.t - t0).toBeLessThan(4000);
+    });
+
+    it('two kills close together whose corpses come apart are each looted once', async () => {
+      await firstLooted();
+      wraith(0x80009002);
+      await kill(0x80009002);
+      wraith(0x80009003, 81, 22);
+      await kill(0x80009003);
+      corpse(0x80009102, 80, 21.7);
+      await tick(3500);
+      corpse(0x80009103, 81, 21.7);
+      await tick(25_000);
+      expect([uses(0x80009101), uses(0x80009102), uses(0x80009103)], api.routine.history().join('\n')).toEqual([2, 2, 2]);
+    });
+
+    it('a corpse that comes after the 5 s is looted when it does; one that never comes costs one wait', async () => {
+      await firstLooted();
+      const before = looks();
+      wraith(0x80009002);
+      await kill(0x80009002);
+      await tick(40_000);
+      const waited = api.routine.history().filter((h) => /no corpse of ours within 12 m/.test(h)).length;
+      expect(waited, api.routine.history().join('\n')).toBe(1);
+      if (macro) expect(looks() - before).toBe(1);
+      corpse(0x80009102, 80, 21.7);
+      await tick(40_000);
+      expect(uses(0x80009102), api.routine.history().join('\n')).toBe(2);
+    });
+
+    it('a refused corpse of this kill is no reason to wait again, and is looted once it opens, described or not', async () => {
+      await firstLooted();
+      const open = host.use;
+      let refuse = true;
+      host.use = (g: number) => {
+        if (!refuse) return open(g);
+        host.sent.push(`use ${g.toString(16)}`);
+        api.pushChat('The Corpse of Shadow Wraith is already in use by someone else!', 0);
+        return true;
+      };
+      const before = looks();
+      wraith(0x80009002);
+      await kill(0x80009002);
+      corpse(0x80009102, 80, 21.7, null);
+      await tick(12_000);
+      expect(uses(0x80009102), api.routine.history().join('\n')).toBe(1);
+      expect(api.routine.history().join('\n')).not.toMatch(/no corpse of ours/);
+      if (macro) expect(looks() - before).toBe(1);
+      refuse = false;
+      await tick(30_000);
+      expect(uses(0x80009102), api.routine.history().join('\n')).toBe(3);
+    });
+
+    it('a fellow\'s corpse of that name does not stand in for yours, which comes after it', async () => {
+      await firstLooted();
+      wraith(0x80009002);
+      await kill(0x80009002);
+      corpse(0x80009103, 82, 22, 'Claude Bulwark');
+      await tick(2500);
+      corpse(0x80009102, 80, 21.7);
+      await tick(40_000);
+      expect([uses(0x80009103), uses(0x80009102)], api.routine.history().join('\n')).toEqual([0, 2]);
+    });
+
+    it('an old corpse left in an acid pool is not the new kill\'s', async () => {
+      (api as unknown as { hazardAtObject: (g: number) => string | null }).hazardAtObject = (g) => (g === 0x80009101 ? 'acid' : null);
+      start();
+      wraith(0x80009001, 80, 29.4);
+      await kill(0x80009001);
+      corpse(0x80009101, 80, 29.4);
+      await tick(15_000);
+      wraith(0x80009002);
+      await kill(0x80009002);
+      await tick(1500);
+      corpse(0x80009102, 80, 21.7);
+      await tick(15_000);
+      expect([uses(0x80009101), uses(0x80009102)], api.routine.history().join('\n')).toEqual([0, 2]);
+      expect(api.eventsSince(0).filter((e) => /it lies in acid/.test(e.text)).length).toBeLessThanOrEqual(1);
+    });
+
+    if (macro) it('Loot Only Rare Corpses opens the rare\'s corpse, not an older or a commoner one of that name', async () => {
+      start({ LootOnlyRareCorpses: true });
+      wraith(0x80009001, 80, 24);
+      await kill(0x80009001);
+      corpse(0x80009101, 80, 24);
+      await tick(20_000);
+      wraith(0x80009002);
+      wraith(0x80009003, 81, 22);
+      await kill(0x80009002);
+      await kill(0x80009003);
+      corpse(0x80009102, 80, 21.5);
+      corpse(0x80009103, 81, 23);
+      host.appraisals.set(0x80009103, 'Corpse of Shadow Wraith\nKilled by Claude Test. This corpse generated a rare item!');
+      api.pushChat('Claude Test has discovered the Pearl of Blood Drinking!', 0);
+      await tick(20_000);
+      expect([uses(0x80009101), uses(0x80009102), uses(0x80009103)], api.routine.history().join('\n')).toEqual([0, 0, 2]);
+    });
+  });
+}
+
 describe('AgentApi.loot with VTank\'s corpse timings', () => {
   let host: FakeHost;
   let api: AgentApi;

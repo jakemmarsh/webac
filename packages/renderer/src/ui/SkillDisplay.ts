@@ -71,7 +71,24 @@ export interface StatEnchantParts { vitaeModifier: number; enchantDelta: number 
 
 /** The selected-skill footer title runs. `parts`: the client's own vitae modifier and enchantment delta, when known. */
 export function skillFooterTitleRuns(name: string, current: number, raw: number, vitae: number, parts?: StatEnchantParts): TextRun[] {
-  const runs: TextRun[] = [{ text: `${name}: ${current}`, colorIndex: 0 }];
+  return footerRuns(`${name}: ${current}`, current, raw, vitae, parts);
+}
+
+/**
+ * A selected attribute's title (gmAttributeUI::DisplaySelectionFooter_Attribute @ 0049d280): "%s: %d" the enchanted value,
+ * then " (%s%d)" the enchantments' part of it. Vitae never touches an attribute.
+ */
+export function attributeFooterTitleRuns(name: string, buffed: number, base: number): TextRun[] {
+  return footerRuns(`${name}: ${buffed}`, buffed, base, 1);
+}
+
+/** A selected vital's (_Vital @ 0049d6b0): "%s: %d/%d" (0x7a7f60) now and the most, then the vitae and the enchantments' parts of the most. */
+export function vitalFooterTitleRuns(name: string, current: number, max: number, baseMax: number, vitae: number, parts?: StatEnchantParts): TextRun[] {
+  return footerRuns(`${name}: ${current}/${max}`, max, baseMax, vitae, parts);
+}
+
+function footerRuns(text: string, current: number, raw: number, vitae: number, parts?: StatEnchantParts): TextRun[] {
+  const runs: TextRun[] = [{ text, colorIndex: 0 }];
   const vitaeMod = parts ? parts.vitaeModifier : skillVitaeModifier(raw, vitae);
   if (vitaeMod < 0) runs.push({ text: ` (${vitaeMod})`, colorIndex: 3 });
   const delta = parts ? parts.enchantDelta : current - vitaeMod - raw;

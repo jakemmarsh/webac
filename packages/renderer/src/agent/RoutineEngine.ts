@@ -333,6 +333,10 @@ export const CORPSE_OPEN_RANGE_M = 5;
  * death's start, a few seconds before its corpse appears, so 5 s more.
  */
 const RARE_LEAD_MS = 10_000;
+/** A corpse that came into view up to this long before its kill was told is still that kill's (the AC1999 server's deaths are settled by the corpse itself). */
+const KILL_CORPSE_LEAD_MS = 3_000;
+/** The corpse of a monster so named: ACE's "Corpse of X", or a rift's "Treasure of X" (Creature_Death.cs CreateCorpse, TreasureCorpse). */
+const isCorpseOf = (corpse: string, monster: string): boolean => !!monster && (corpse === `Corpse of ${monster}` || corpse === `Treasure of ${monster}`);
 /** A Salvage item the server didn't take after this many sends is kept (reported), not tried for ever. */
 const SALVAGE_TRIES = 3;
 /** How long an item waits for its appraisal (NumTimesTinkered) before it is kept unsalvaged. */
@@ -371,14 +375,16 @@ export class RoutineEngine {
   private chatSeq = 0;
   private routeIndex = new Map<string, { i: number; dir: 1 | -1 }>();
   /**
-   * Creatures this routine killed recently (whose corpses it may loot), newest last. `looted`: its
-   * corpse was looted (or looked for and never found), so it is no longer loot to fetch.
+   * Creatures this routine killed recently (whose corpses it may loot), newest last. `corpse`: the corpse taken to be
+   * its own ({@link matchCorpses}). `looted`: that corpse is done with (looted, given up on, or lying where the floor
+   * hurts). `looked`: its corpse was waited for and didn't come (or the one that did was someone else's): not waited for
+   * again, but still looted should it turn up ({@link killsDue}).
    */
   /**
    * Your kills and the deaths of what this run fought, newest last. `notice`: the server told you it was yours
    * ({@link heardKill}); `guid`: its death was seen ({@link foughtDied}); `counted`: in stats.kills. One death is one entry.
    */
-  private kills: Array<{ name: string; at: number; looted?: boolean; notice?: boolean; guid?: number; counted?: boolean }> = [];
+  private kills: Array<{ name: string; at: number; corpse?: number; looted?: boolean; looked?: boolean; notice?: boolean; guid?: number; counted?: boolean }> = [];
   /** A death and its notice come this close together (ms): the notice first, the body gone once its death motion ends. */
   static readonly KILL_PAIR_MS = 15_000;
 
@@ -1548,7 +1554,7 @@ export class RoutineEngine {
       this.lootThisGuid = null;
       const at = this.api.look({ radius: 60, max: 60 }).nearby.find((o) => o.guid === guid);
       this.busy = true;
-      void this.lootOne({ guid, dist: at?.dist ?? 0, dz: at?.dz ?? 0 }, undefined, p)
+      void this.lootOne({ guid, dist: at?.dist ?? 0, dz: at?.dz ?? 0, ...(at ? { name: at.name } : {}) }, p)
         .then((r) => this.report(`Loot this Container: ${r.message}`))
         .catch((e) => this.failed('loot', e))
         .finally(() => { this.busy = false; });
@@ -1742,7 +1748,7 @@ export class RoutineEngine {
       // A kill is loot to fetch until its own corpse is looted (one try per corpse), so every kill of a ring or arc gets looted;
       // with LootFellowCorpses / LootAllCorpses, so is another's corpse once VTank may take it (corpseBook.ts).
       if (looting) { this.loot.book.observe(obs.nearby.filter((o) => o.kind === 'corpse').map((o) => o.guid), this.now(), this.loot.settings(st)); this.loot.watchFellowship(); }
-      return looting && (truthySetting(st.LootOnlyRareCorpses) ? this.rarePending : this.killsToLoot().length > 0 || this.othersDue(obs.nearby, reach));
+      return looting && this.macroLootDue(obs.nearby, reach);
     });
     // A profile with VirindiTank's tabs: its planners decide recharge, combat and buffs (vtMacro.ts).
     if (p.vtank) {
@@ -1980,7 +1986,7 @@ export class RoutineEngine {
     // The run's own kills (a fight off during the yield leaves corpses): looted and salvaged as ever.
     const looting = truthySetting(st.EnableLooting) && p.modules.looting;
     if (looting) { this.loot.book.observe(obs.nearby.filter((o) => o.kind === 'corpse').map((o) => o.guid), this.now(), this.loot.settings(st)); this.loot.watchFellowship(); }
-    const lootDue = looting && (truthySetting(st.LootOnlyRareCorpses) ? this.rarePending : this.killsToLoot().length > 0 || this.othersDue(obs.nearby, reach));
+    const lootDue = looting && this.macroLootDue(obs.nearby, reach);
     if (this.lootUpkeep(p)) { hold.phase = 'looting'; return true; }
     if (lootDue) {
       hold.phase = 'looting';
@@ -2172,9 +2178,53 @@ export class RoutineEngine {
    * Corpses, only those around your latest rare announcement (VTank describes corpses that appeared
    * from RARE_LEAD_MS before it; MOSS Looting.CorpseScan).
    */
-  private killsToLoot(): Array<{ name: string; at: number; looted?: boolean }> {
+  private killsToLoot(): RoutineEngine['kills'] {
     const rareOnly = truthySetting(this.settings.LootOnlyRareCorpses);
     return this.kills.filter((k) => k.name && !k.looted && this.now() - k.at < 120_000 && (!rareOnly || k.at >= this.rareAt - RARE_LEAD_MS));
+  }
+
+  /**
+   * BUG.routine-loot-misses-same-name-corpse (2027-01-01) — ties each of `corpses` (those in reach) to the kill it is of.
+   * A corpse's name says only the kind of monster, so an older corpse of that name (looted, a stranger's, left in a pool)
+   * used to stand in for the one still to come: the server makes it once the death motion has played (ACE
+   * Creature_Death.cs Die → CreateCorpse), a second or two after the kill. A kill's corpse is one that came into view after it
+   * (KILL_CORPSE_LEAD_MS allows for a death settled late), that no other kill has and that isn't done with; of several kills,
+   * the last before it came. One whose description then names someone else is let go, and its kill is not waited for again.
+   */
+  private matchCorpses(corpses: ReadonlyArray<{ guid: number; name: string }>): void {
+    const book = this.loot.book;
+    const me = this.api.self()?.name ?? '';
+    const notMine = (g: number): boolean => book.killer(g) !== undefined && !book.isOwn(g, me);
+    for (const k of this.kills) if (k.corpse !== undefined && !k.looted && notMine(k.corpse)) { k.corpse = undefined; k.looked = true; }
+    const taken = new Set(this.kills.map((k) => k.corpse));
+    const fresh = corpses.filter((c) => !taken.has(c.guid) && !book.done(c.guid) && !notMine(c.guid))
+      // Back in view after a while, it is no new corpse: the book's first sight of it counts too.
+      .map((c) => ({ ...c, at: Math.min(this.api.corpseAppearedAt(c.guid) ?? -Infinity, this.now() - book.age(c.guid, this.now())) }))
+      .sort((a, b) => a.at - b.at);
+    for (const c of fresh) {
+      const open = this.kills.filter((k) => k.corpse === undefined && !k.looted && isCorpseOf(c.name, k.name) && k.at <= c.at + KILL_CORPSE_LEAD_MS);
+      const before = open.filter((k) => k.at <= c.at);
+      const k = before.length ? before.reduce((a, b) => (b.at > a.at ? b : a)) : open.reduce<typeof open[number] | undefined>((a, b) => (!a || b.at < a.at ? b : a), undefined);
+      if (k) k.corpse = c.guid;
+    }
+  }
+
+  /**
+   * The kills there is something to do about now, of the corpses in reach: one whose corpse may be tried, or one whose
+   * corpse is still to be waited for. Not one whose corpse is set aside (refused a moment ago), nor one already waited for
+   * (a monster that leaves none, a kill out of reach): that would be two minutes of looks at nothing.
+   */
+  private killsDue(corpses: ReadonlyArray<{ guid: number; name: string }>): RoutineEngine['kills'] {
+    this.matchCorpses(corpses);
+    const bs = this.loot.settings(this.settings);
+    return this.killsToLoot().filter((k) => (k.corpse === undefined ? !k.looked
+      : corpses.some((c) => c.guid === k.corpse) && !this.loot.book.skipped(k.corpse, this.now(), bs)));
+  }
+
+  /** Whether the macro's loot pass has something to do: a kill of ours, or another's corpse VirindiTank may take. */
+  private macroLootDue(nearby: ReadonlyArray<{ guid: number; name: string; kind: string; dist: number; dz: number }>, reach: number): boolean {
+    if (truthySetting(this.settings.LootOnlyRareCorpses)) return this.rarePending;
+    return this.killsDue(nearby.filter((o) => o.kind === 'corpse' && straightDist(o) <= reach)).length > 0 || this.othersDue(nearby, reach);
   }
 
   /**
@@ -2868,7 +2918,10 @@ export class RoutineEngine {
    * through the rules, and the corpse book learns how it went. The macro's looting and VirindiTank's
    * "Loot this Container" hotkey (lootThis) both come here.
    */
-  private async lootOne(corpse: { guid: number; dist: number; dz?: number; name?: string }, kill: { looted?: boolean } | undefined, p: RoutineProfile): Promise<AgentResult> {
+  private async lootOne(corpse: { guid: number; dist: number; dz?: number; name?: string }, p: RoutineProfile): Promise<AgentResult> {
+    // The kill it is of, whichever way it came to be looted: done with once the corpse is.
+    if (corpse.name) this.matchCorpses([{ guid: corpse.guid, name: corpse.name }]);
+    const kill = this.kills.find((k) => k.corpse === corpse.guid);
     const st = this.settings;
     const bs = this.loot.settings(st);
     const book = this.loot.book;
@@ -3174,44 +3227,55 @@ export class RoutineEngine {
         // once (a ring's or arc's kills each get theirs; the macro re-decides between corpses, as VTank's pass
         // does). VTank's pick (MOSS Looting.CorpseScan): within arm's reach (CORPSE_OPEN_RANGE_M) the least turn to
         // face it, else the nearest. The corpse appears a second or two after the death starts, so a fresh kill
-        // waits up to 5 s for it.
+        // waits up to 5 s for its own (matchCorpses: an older one of that name is not it), once.
         const st = this.settings;
         const bs = this.loot.settings(st);
         const book = this.loot.book;
         const now = () => this.now();
-        const pending = this.killsToLoot();
-        const others = (bs.lootAll || bs.lootFellow) && !truthySetting(st.LootOnlyRareCorpses);
+        const rareOnly = truthySetting(st.LootOnlyRareCorpses);
+        const others = (bs.lootAll || bs.lootFellow) && !rareOnly;
         const meName = this.api.self()?.name ?? '';
-        if (!pending.length && !others && !this.ownDue(meName, a.meters ?? 20)) return { ok: true, message: 'nothing of ours to loot', idle: true };
-        const ctx = () => ({ me: meName, fellows: this.loot.fellows(), settings: bs, now: now() });
-        const wanted = new Set(pending.map((k) => `Corpse of ${k.name}`));
-        // Every corpse in reach, then the ones to try now: a kill's by name, the others with those options, and your own
-        // kill by its description whatever the options (set aside a while, "in use", it is still yours to loot after).
-        const corpses = () => this.api.look({ radius: a.meters ?? 20, max: 30 }).nearby.filter((o) => o.kind === 'corpse' && straightDist(o) <= (a.meters ?? 20));
-        const tryNow = (all: ReturnType<typeof corpses>) => all.filter((o) => !book.skipped(o.guid, now(), bs) && (wanted.has(o.name) || others || book.isOwn(o.guid, meName)));
+        const reach = a.meters ?? 20;
+        const corpses = () => this.api.look({ radius: reach, max: 30 }).nearby.filter((o) => o.kind === 'corpse' && straightDist(o) <= reach);
         let all = corpses();
-        // A fresh kill's corpse appears a second or two after the death: waited for only while it isn't there at all
-        // (one set aside is there: no 5 s wait for it).
-        for (let w = 0; pending.length && !all.some((c) => wanted.has(c.name)) && w < 10; w++) { await sleep(500); all = corpses(); }
+        const pending = this.killsDue(all);
+        if (!pending.length && !others && !this.ownDue(meName, reach)) return { ok: true, message: 'nothing of ours to loot', idle: true };
         // One lying in an acid pool stays there: said, and its kill counts as done.
         const sunk = (c: { guid: number }): string | null => this.api.hazardAtObject(c.guid);
-        const cands = tryNow(all).filter((c) => !sunk(c));
-        for (const c of tryNow(all)) {
-          const what = sunk(c), k = what ? pending.find((x) => !x.looted && `Corpse of ${x.name}` === c.name) : undefined;
-          if (k) { k.looted = true; this.report(`Left ${c.name}: it lies in ${what}, which hurts whoever goes in`, 'Warnings'); }
+        const asked = new Set<number>();
+        let lootable: typeof all = [];
+        for (let w = 0; ; w++) {
+          book.observe(all.map((c) => c.guid), now(), bs);
+          this.matchCorpses(all);
+          for (const c of all) {
+            const what = sunk(c), k = what ? this.kills.find((x) => x.corpse === c.guid && !x.looted) : undefined;
+            if (k) { k.looted = true; this.report(`Left ${c.name}: it lies in ${what}, which hurts whoever goes in`, 'Warnings'); }
+          }
+          const wanted = this.killsToLoot();
+          const isKills = (g: number): boolean => wanted.some((k) => k.corpse === g);
+          // The ones to try now: a kill's, the others with those options, one of a kill's name still to be looked at, and
+          // your own kill by its description whatever the options (set aside a while, "in use", it is still yours to loot
+          // after). For a rare, only the kills around its announcement.
+          const cands = all.filter((c) => !book.skipped(c.guid, now(), bs) && !sunk(c)
+            && (isKills(c.guid) || (!rareOnly && (others || book.isOwn(c.guid, meName) || wanted.some((k) => isCorpseOf(c.name, k.name))))));
+          // Each one not yet described is examined (one look this pass; VTank asks every corpse as it appears).
+          for (const c of cands) if (book.needsDescription(c.guid) && !asked.has(c.guid)) { asked.add(c.guid); await this.loot.describe(c.guid, st); }
+          this.matchCorpses(all);
+          const ctx = { me: meName, fellows: this.loot.fellows(), settings: bs, now: now() };
+          // Described: VTank's CanLoot. Not described (no answer): your own kill's, as matched.
+          lootable = cands.filter((c) => { const may = book.mayLoot(c.guid, ctx); return may === true || (may === undefined && isKills(c.guid)); });
+          if (rareOnly && lootable.some((c) => book.isRare(c.guid))) lootable = lootable.filter((c) => book.isRare(c.guid));
+          // Waited for only while a fresh kill's own corpse isn't there at all (one set aside is there: no wait for it).
+          if (lootable.length || w >= 10 || !pending.some((k) => !k.looted && !k.looked && k.corpse === undefined)) break;
+          await sleep(500);
+          all = corpses();
         }
-        if (!cands.length && pending.length && pending.every((k) => k.looted)) return { ok: true, message: 'left the corpse: it lies where the floor hurts', idle: true };
-        book.observe(cands.map((c) => c.guid), now(), bs);
-        // Each one not yet described is examined (one look this pass; VTank asks every corpse as it appears).
-        for (const c of cands) if (book.needsDescription(c.guid)) await this.loot.describe(c.guid, st);
-        const c0 = ctx();
-        // Described: VTank's CanLoot. Not described (no answer): your own kill's by name, as before.
-        const lootable = cands.filter((c) => { const may = book.mayLoot(c.guid, c0); return may === true || (may === undefined && wanted.has(c.name)); });
         const corpse = pickCorpse(lootable);
-        // None of ours turned up: those kills are done (one look per kill, not two minutes of looks).
-        if (!corpse) { for (const k of pending) k.looted = true; return { ok: true, message: pending.length ? `no corpse of ours within ${Math.round(a.meters ?? 20)} m${a.meters !== undefined && p.macro ? ' (VTank walks to corpses only as far as CorpseApproachRange-Max, the Approach box; 0 never walks)' : ''}` : 'no corpse to loot yet', idle: true }; }
-        const kill = pending.find((k) => `Corpse of ${k.name}` === corpse.name && (book.killer(corpse.guid) === undefined || book.isOwn(corpse.guid, meName)));
-        return this.lootOne(corpse, kill, p);
+        if (corpse) return this.lootOne(corpse, p);
+        if (pending.length && pending.every((k) => k.looted)) return { ok: true, message: 'left the corpse: it lies where the floor hurts', idle: true };
+        // None of ours turned up: those kills are not waited for again (one wait per kill, not two minutes of looks).
+        for (const k of pending) if (k.corpse === undefined) k.looked = true;
+        return { ok: true, message: pending.length ? `no corpse of ours within ${Math.round(reach)} m${a.meters !== undefined && p.macro ? ' (VTank walks to corpses only as far as CorpseApproachRange-Max, the Approach box; 0 never walks)' : ''}` : 'no corpse to loot yet', idle: true };
       }
       case 'follow-route': {
         const route = p.routes.find((r) => r.name === a.route);
@@ -3256,7 +3320,7 @@ export class RoutineEngine {
         const bs = this.loot.settings(this.settings);
         const c = named.find((o) => !this.loot.book.skipped(o.guid, this.now(), bs));
         if (!c) return { ok: true, message: named.length ? `${a.name}: set aside (looted, or the server refused it a moment ago)` : `no ${a.name} within ${a.meters ?? 40} m`, idle: true };
-        return this.lootOne(c, undefined, p);
+        return this.lootOne(c, p);
       }
       case 'recall': return this.recall(a);
       case 'use-object': return this.api.use(a.name);

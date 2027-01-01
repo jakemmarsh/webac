@@ -212,3 +212,53 @@ export function clearCellSpot(floor: (x: number, y: number) => number | null, mi
   }
   return best;
 }
+
+/**
+ * The server's own walk to an object (ACE Player.CreateMoveToChain → MoveToObject, Player_Move.cs; GDLE and the AC1999
+ * server the same) is one straight line from the body toward the object's middle, ended `stop` metres from it, with no
+ * regard for portals; no key is held during it, so the sentinel above has nothing to let go of. The portal that line would
+ * carry the body into (portalStepThreat over the whole of it), or null. Nothing when the body already stands within `stop`:
+ * the server walks it nowhere then. `disks` at the touch itself (a portal's widest part and the body's sphere, 2.4 m for
+ * the stock one, whose sphere meets the body at 1.84): that difference is the margin for the last frame's overrun.
+ * BUG.agent-server-walk-through-portal: a pick-up by the Town Network's Portal to Arwic (0x00070163) ended in Arwic.
+ */
+export function serverWalkThreat<D extends AvoidDisk>(me: NavPoint, target: { x: number; y: number }, stop: number, disks: readonly D[]): { disk: D; dist: number; closest: number } | null {
+  const far = Math.hypot(target.x - me.x, target.y - me.y);
+  if (far <= stop) return null;
+  return portalStepThreat(me, { x: target.x - me.x, y: target.y - me.y }, far - stop, disks);
+}
+
+/** How far inside the server's stop a stand spot is picked (m): the walk there ends up to its arrival reach off it. */
+const STAND_INSIDE_M = 0.5;
+/** Farther than the stop by this much (m) a stand spot may still be, when the server's line from it stays clear. */
+const STAND_BEYOND_M = 3;
+/** The steps out from the object and round it a stand spot is looked for in. */
+const STAND_RING_M = 0.4, STAND_TURNS = 24;
+/** A stand spot this much farther past the disks (m) than it must be is preferred over a nearer one. */
+const STAND_ROOMY_M = 0.5;
+
+/**
+ * Where to stand to act on an object by a portal: a spot outside every disk (`keepOut`: the walk's own, so it can get
+ * there) from which the server either reaches `target` with no walk (within `stop` of it) or walks a line clear of every
+ * portal (`touch`: where a body meets one). The spots a server walk isn't needed from come first, then those nearest the
+ * body, with room to spare before without. `fits`: whether a body can stand there on the object's side of any wall. Null:
+ * there is no such spot.
+ */
+export function standSpot(target: NavPoint, stop: number, me: { x: number; y: number }, keepOut: readonly AvoidDisk[], touch: readonly AvoidDisk[], fits: (p: NavPoint) => boolean): NavPoint | null {
+  const near = keepOut.filter((d) => Math.abs(target.z - d.z) <= (d.span ?? FLOOR_SPAN_M));
+  const inside = Math.max(stop - STAND_INSIDE_M, stop / 2);
+  const spots: Array<{ p: NavPoint; cost: number }> = [];
+  for (let r = inside; r <= inside + STAND_INSIDE_M + STAND_BEYOND_M; r += STAND_RING_M) ring(r);
+  for (let r = inside - STAND_RING_M; r > BODY_RADIUS_M; r -= STAND_RING_M) ring(r);
+  spots.sort((a, b) => a.cost - b.cost);
+  return spots.find((s) => fits(s.p))?.p ?? null;
+  function ring(r: number): void {
+    for (let i = 0; i < STAND_TURNS; i++) {
+      const a = (i * 2 * Math.PI) / STAND_TURNS;
+      const p = { x: target.x + r * Math.sin(a), y: target.y + r * Math.cos(a), z: target.z };
+      const room = Math.min(...near.map((d) => Math.hypot(p.x - d.x, p.y - d.y) - d.r));
+      if (room < STOP_SHORT_M || serverWalkThreat(p, target, stop, touch)) continue;
+      spots.push({ p, cost: Math.hypot(p.x - me.x, p.y - me.y) + (r > stop ? 10 : r > inside + 1e-6 ? 5 : 0) + (room < STAND_ROOMY_M ? 4 : 0) });
+    }
+  }
+}

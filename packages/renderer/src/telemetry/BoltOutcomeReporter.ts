@@ -148,6 +148,11 @@ export interface BoltNoEffectEvent {
    * ledge at a target we drew beside us was aimed at a place we did not have.
    */
   launchPitchDeg: number | null; launchOffDeg: number | null; launchTargetM: number | null; launchTargetDzM: number | null;
+  /**
+   * Where it was made and where it ended, in metres from the corner of `cell`'s landblock (x east, y north, z up), as a cell's own
+   * coordinates are: a shot that did nothing can be fired again at the same spot (BUG.ace-bolts-silent-after-cast-walk).
+   */
+  fromX: number | null; fromY: number | null; fromZ: number | null; endX: number | null; endY: number | null; endZ: number | null;
   otherBolts: number; loneLaunches: number; loneExplodes: number;
   /** OBS.gdl-bolt-no-bolt-point-blank — the nearest of `otherBolts` as it was created: how far from us, its speed toward the target and toward us (m/s, negative = away). */
   otherM: number | null; otherToTarget: number | null; otherToUs: number | null;
@@ -615,6 +620,10 @@ export class BoltOutcomeReporter {
     const b = w.bolts[0] ?? null;
     const read = readOf(w, b);
     const plain = row === 1 && b !== null;
+    const block = world.cell();
+    const inBlock = (p: Place | undefined): [number | null, number | null, number | null] => (p && block
+      ? [tenth(p.x - ((block >>> 24) & 0xff) * 192), tenth(p.y - ((block >>> 16) & 0xff) * 192), tenth(p.z)] : [null, null, null]);
+    const [fromX, fromY, fromZ] = inBlock(b?.from), [endX, endY, endZ] = inBlock(b?.last);
     if (!this.allow(plain ? this.plainTimes : this.oddTimes)) return;
     const echo = world.echo(), cell = world.cell(), lone = [...w.lone.values()];
     const r = (v: number | null): number | null => (v === null ? null : Math.round(v));
@@ -636,6 +645,7 @@ export class BoltOutcomeReporter {
       flownM: b ? tenth(gap(b.from, b.last)) : null, endTargetM: b ? tenth(flat(b.last, w.targetLast)) : null, endTargetDzM: b ? tenth(b.last.z - w.targetLast.z) : null,
       dyingM: b && b.dyingM !== null ? tenth(b.dyingM) : null,
       launchPitchDeg: b?.aim.pitch ?? null, launchOffDeg: b?.aim.off ?? null, launchTargetM: b ? tenth(b.aim.m) : null, launchTargetDzM: b ? tenth(b.aim.dz) : null,
+      fromX, fromY, fromZ, endX, endY, endZ,
       otherBolts: w.otherBolts, otherM: w.other && tenth(w.other.m), otherToTarget: w.other && tenth(w.other.toTarget), otherToUs: w.other && tenth(w.other.toUs), loneLaunches: lone.filter((l) => l.launch !== null).length, loneExplodes: lone.filter((l) => l.explode !== null).length,
       nearCreatures: w.crowd[0], nearCorpses: w.crowd[1], lineCreatures: w.crowd[2], lineCorpses: w.crowd[3],
       sincePortalMs: r(world.sincePortalMs()), sinceFailMs: r(w.sinceFail), pageLagMs: r(world.pageLagMs?.() ?? null),

@@ -59,7 +59,7 @@ import { CREATURE_EXAMINE_ELEMENTS, STAT_VALUE_COLORS, MISC_INFO_COLORS, type Cr
 import { wheelScrollPixels } from './wheelScroll.js';
 import { pageStorage } from '../utils/pageStorage.js';
 import { COMBAT_WINDOW, combatWindowPlacement, combatBarPageVisible } from './CombatWindow.js';
-import { skillFooterTitleRuns, statLineRuns1999, statRowValueColor, statEnchanted1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, STAT_ROW_VALUE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
+import { skillFooterTitleRuns, attributeFooterTitleRuns, vitalFooterTitleRuns, statLineRuns1999, statRowValueColor, statEnchanted1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, STAT_ROW_VALUE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
 import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor } from './automation/AutomationPanel.js';
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
@@ -22862,8 +22862,8 @@ export class GameUI {
    * when nothing is selected (→ prompt footer). Mirrors the four retail
    * footer builders:
    *  - gmAttributeUI::DisplaySelectionFooter_Attribute @ 0049d280 /
-   *    _Vital @ 0049d6b0: title = name + value ('+' appended when buffed,
-   *    per the L"+" append with the green font variant), line1
+   *    _Vital @ 0049d6b0: title = "Focus: 309 (+90)" / "Health: 270/270 (+20)",
+   *    the signed enchantment part in green / red (SkillDisplay.ts), line1
    *    "Experience To Raise:" (str 175085980) + cost (or "Infinity!"
    *    str 206482569 when maxed, the ID_StatManagement_Header_
    *    XPToLevelMeterInfinity branch), line2 "Unassigned Experience:"
@@ -23290,9 +23290,8 @@ export class GameUI {
   }
 
   private statFooterModel(kind: 'attributes' | 'skills'): {
-    title: string; value: string; tone: 'normal' | 'buffed' | 'debuffed';
-    /** A skill's retail title runs (ui/SkillDisplay.ts) — replace title + tone-coloured value. */
-    titleRuns?: Array<{ text: string; colorIndex: 0 | 1 | 2 | 3 }>;
+    /** The title line's runs in the era client's wording (ui/SkillDisplay.ts). */
+    titleRuns: TextRun[];
     line1Label: string; line1Value: string;
     line2Label: string; line2Value: string;
     raiseEnabled: boolean; raise10Visible: boolean; raise10Enabled: boolean;
@@ -23317,42 +23316,41 @@ export class GameUI {
     if (kind === 'attributes') {
       const sel = this.selectedStatRow;
       if (!sel) return null;
-      let name: string; let value = 0; let tone: 'normal' | 'buffed' | 'debuffed' = 'normal';
+      let name: string;
       let costs: { cost1: number; cost10: number };
       // The 1999 wording of the same line (eraClientRules().statLineText; InfoBox::SetBase @ 0x00544a70).
-      let titleRuns: TextRun[] | undefined;
+      let titleRuns: TextRun[];
       if (sel.kind === 'attribute') {
         const key = Object.keys(GameUI.ATTR_WIRE_IDS).find(k => GameUI.ATTR_WIRE_IDS[k] === sel.id);
         const data = key ? this.charInfo.attributes[key] : undefined;
         if (!key || !data) return null;
         name = ATTRIBUTE_LABELS[key] ?? key;
-        value = data.buffed;
-        tone = data.buffed > data.base ? 'buffed' : data.buffed < data.base ? 'debuffed' : 'normal';
         costs = GameUI.statRaiseCosts(this.xpCostTables.attribute, data.raises, data.xp);
-        if (this.statLineMode === 'ac1999') {
-          titleRuns = statLineRuns1999({ kind: 'attribute', name, value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, sel.id) }, this.lastVitaeMultiplier);
-        }
+        // BUG.attribute-footer-plus-alone — "Focus: 309 (+90)", as a skill's line; ours read "Focus 309+".
+        titleRuns = this.statLineMode === 'ac1999'
+          ? statLineRuns1999({ kind: 'attribute', name, value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, sel.id) }, this.lastVitaeMultiplier)
+          : attributeFooterTitleRuns(name, data.buffed, data.base);
       } else {
         const key = Object.keys(GameUI.VITAL_WIRE_IDS).find(k => GameUI.VITAL_WIRE_IDS[k] === sel.id);
         const data = key ? this.charInfo.vitals[key] : undefined;
         if (!key || !data) return null;
         const vitalStrs: Record<string, number> = { health: 163745349, stamina: 252780597, mana: 204321781 };
         name = getString(vitalStrs[key]) ?? key[0].toUpperCase() + key.slice(1);
-        value = data.max;
         costs = GameUI.statRaiseCosts(this.xpCostTables.vital, data.raises, data.xp);
-        if (this.statLineMode === 'ac1999') {
-          titleRuns = statLineRuns1999({
+        titleRuns = this.statLineMode === 'ac1999'
+          ? statLineRuns1999({
             kind: 'vital', name, value: data.current, max: data.max, base: data.baseMax ?? data.max,
             enchanted: this.statEnchanted(0x2, sel.id),
-          }, this.lastVitaeMultiplier);
-        }
+          }, this.lastVitaeMultiplier)
+          // The unbuffed maximum not known yet: nothing to split the number into.
+          : vitalFooterTitleRuns(name, data.current, data.max, data.baseMax ?? data.max, data.baseMax === undefined ? 1 : this.lastVitaeMultiplier, data.parts);
       }
       const send = (cost: number): void => {
         if (sel.kind === 'attribute') this.raiseCallbacks.onRaiseAttribute?.(sel.id, cost);
         else this.raiseCallbacks.onRaiseVital?.(sel.id, cost);
       };
       return {
-        title: name, value: `${value}${tone === 'buffed' ? '+' : ''}`, tone, titleRuns,
+        titleRuns,
         // AttribInfoBox::Display @ 0x00544e10 words a vital's line apart (1999 "XP to raise max value:").
         line1Label: sel.kind === 'attribute' ? xpToRaise : this.clientText(T.xpToRaiseVital), line1Value: fmtCost(costs.cost1),
         line2Label: unassigned, line2Value: availXp.toLocaleString(),
@@ -23367,14 +23365,11 @@ export class GameUI {
     if (this.selectedSkillId == null) return null;
     const skill = this.charInfo.skills.find(s => s.id === this.selectedSkillId);
     if (!skill) return null;
-    const tone: 'normal' | 'buffed' | 'debuffed' =
-      skill.effective > skill.base ? 'buffed' : skill.effective < skill.base ? 'debuffed' : 'normal';
     if (skill.status === 'Trained' || skill.status === 'Specialized') {
       const table = skill.status === 'Specialized'
         ? this.xpCostTables.specializedSkill : this.xpCostTables.trainedSkill;
       const costs = GameUI.skillRaiseCosts(table, skill.raises, skill.pp);
       return {
-        title: skill.name, value: `${skill.effective}${tone === 'buffed' ? '+' : ''}`, tone,
         // BUG.skill-values-red-under-vitae — DisplaySelectionFooter_Trained:
         // "<name>: <value>", the vitae modifier in colour 3, the enchantment
         // delta in green / red (vitae is not a debuff).
@@ -23401,9 +23396,8 @@ export class GameUI {
     const credits = this.charInfo.skillCredits;
     return {
       // BUG.untrained-skill-footer-plus — DisplaySelectionFooter_Untrained
-      // @ 0049b350 titles the footer with InqSkillName ALONE (no value, no
-      // "+"); the value/"+" only belong to the trained builder.
-      title: skill.name, value: '', tone: 'normal',
+      // @ 0049b350 titles the footer with InqSkillName ALONE (no value);
+      // the value and its parts only belong to the trained builder.
       titleRuns: [{ text: skill.name, colorIndex: 0 }],
       line1Label: this.clientText(T.creditsToTrain), line1Value: `${trainCost}`,
       line2Label: this.clientText(T.creditsAvailable), line2Value: `${credits}`,
@@ -23513,17 +23507,15 @@ export class GameUI {
     // GetFooter10Button @ 004f03a0 GetChildRecursive the page-state footer
     // (0x10000012 → 0x10000241) then 0x1000024e / 0x10000242–45 /
     // 0x10000246 / 0x100005eb. DisplaySelectionFooter_Attribute @ 0049d280:
-    // the title is SetTextWithFont(name, 0, 0) + AppendTextWithFont(value,
-    // 0, 1 while buffed (with the "+") / 2 while debuffed) — entries of the
+    // the title is SetTextWithFont("%s: %d", 0, 0) + AppendTextWithFont(" (%s%d)",
+    // 0, 1 when raised (with the "+") / 2 when lowered) — entries of the
     // title's p27 [white, green, red, cyan]; the lines SetText (entry 0,
     // white, 16 px 0x40000000); the buttons SetState(1) / SetState(0xd) —
     // their 0x1 / 0xd states carry the 0x06004cb6 / b7 and 0x0600712b / 2c
     // art. Before: hand boxes at the DAT coordinates in AC_COLORS.white /
     // socialOnlineGreen / squelchTypeAccount with hand-picked textures.
     if (this.datChild(buttonFooter, 0x1000024e)) {
-      const toneIndex = model.tone === 'buffed' ? 1 : model.tone === 'debuffed' ? 2 : 0;
-      this.setDatLabelRuns(buttonFooter, 0x1000024e,
-        model.titleRuns ?? [{ text: model.title }, { text: ` ${model.value}`, colorIndex: toneIndex }], { justify: 'center' });
+      this.setDatLabelRuns(buttonFooter, 0x1000024e, model.titleRuns, { justify: 'center' });
       this.setDatLabel(buttonFooter, 0x10000242, model.line1Label, { justify: 'near' });
       this.setDatLabel(buttonFooter, 0x10000243, model.line1Value, { justify: 'far' });
       this.setDatLabel(buttonFooter, 0x10000244, model.line2Label, { justify: 'near' });
@@ -23536,8 +23528,6 @@ export class GameUI {
     // Template children absent (a hand scaffold) — build the same boxes at
     // the DAT child geometry (0x21000045 footer 0x10000241 subtree).
     buttonFooter.replaceChildren();
-    const toneColor = model.tone === 'buffed' ? AC_COLORS.socialOnlineGreen
-      : model.tone === 'debuffed' ? AC_COLORS.squelchTypeAccount : AC_COLORS.white;
     const box = (x: number, y: number, w: number, h: number): HTMLElement => {
       const d = document.createElement('div');
       Object.assign(d.style, {
@@ -23551,14 +23541,7 @@ export class GameUI {
     // Title 0x1000024e (0,0) 300x20 — name + tone-colored value, centered.
     const title = box(0, 0, 300, 20);
     title.style.justifyContent = 'center';
-    title.style.gap = '6px';
-    if (model.titleRuns) {
-      title.style.gap = '0';
-      for (const r of model.titleRuns) title.appendChild(this.renderACText(r.text, argbToCss(FOOTER_TITLE_COLORS[r.colorIndex])));
-    } else {
-      title.appendChild(this.renderACText(model.title, AC_COLORS.white));
-      title.appendChild(this.renderACText(model.value, toneColor));
-    }
+    for (const r of model.titleRuns) title.appendChild(this.renderACText(r.text, argbToCss(FOOTER_TITLE_COLORS[r.colorIndex])));
     // Line 1 0x10000242/0x10000243 at y=20, line 2 0x10000244/0x10000245 at y=37.
     const l1l = box(5, 20, 145, 17); l1l.appendChild(this.renderACText(model.line1Label, AC_COLORS.white));
     const l1v = box(150, 20, 95, 17); l1v.style.justifyContent = 'flex-end';

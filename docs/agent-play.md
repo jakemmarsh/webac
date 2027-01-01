@@ -1010,6 +1010,17 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     how an empty one is charged (ACE ManaStone: used on an item with mana it drains Efficiency × that mana and
     destroys the item). The gear-out-of-mana line names your stones, and an empty stone's "That item doesn't have enough
     Mana." is explained.
+  - *Gear whose spells are off* (BUG.agent-gear-spells-off-unsaid, 2027-01-01). A server turns an emptied item's spells
+    off, and a refill does not turn them back on: only a wield does (ACE, GDL / GDLE and AC1999; ClassicACE's CustomDM
+    does it by itself and says so, and then no re-wield is advised). It is read from the item, not only from the "is out
+    of Mana." line: a worn item with a mana pool whose own spells are neither on it nor on you, twice, the second time on
+    a newer appraisal (`agent/gearSpells.ts`, `AgentApi.gearSpellsWatch`). Observe then says "gear with its spells OFF,
+    though it has mana: …: ac_unequip, then ac_equip", Inventory marks the row, one `gear` event is pushed, and a stone
+    used on yourself ends with the worn pieces still off. The macro refills but never re-wears: it logs the pieces once.
+    Nothing is said where it can't be told: a proc or cast-on-use spell, no mana pool, a stronger spell of the same kind
+    over it, a failed appraisal, the same cantrip on two worn pieces, an item spell on jewelry, or AC1999 (its appraisals
+    name spells without ids; there only the server's line counts). On AC1999 a stone used on yourself does nothing, so it
+    is refused with that, and the macro uses it on the low item.
   - *Lowered maximum vitals.* Observe names the debuff behind each (Feeblemind: Self → Maximum Mana; Frailty: Endurance →
     Maximum Health and Stamina; "Decreases maximum health by N"), from the spell table and the DAT's vital formulas.
   - *The fellow leash.* attack's refusal past 12 m says the rule: a melee run-up past 12 m goes only when every fellow
@@ -2254,6 +2265,12 @@ ran past a waypoint 2.8 m from the Holtburg Wilderness Settlement Portal and thr
 and lets go of forward and plans again when the body is inside a disk heading nearer. If the only way on goes through
 a portal, the walk stops saying so (`kept out of <portal> …: ac_use a portal to go through it`). A portal that still
 takes you is named in "went through a portal on the way (X, which this walk was not sent to …)": report it.
+
+**What you use by a portal** (BUG.agent-server-walk-through-portal, 2027-01-01). The server walks you straight to what you
+use, loot, pick up, give to or use an item on, through any portal on the line. With one there, the agent walks first to a
+spot in the object's reach and clear of the portal (`AgentApi.portalSafe`), then sends. When there is no such spot (a
+thing on the floor right behind a portal) it sends nothing: "… not picked up: nothing was sent: X #… is 0.6 m
+from Portal to Arwic #… (a portal, …)".
 
 **A cell with a portal in it** (`walk_to 0xB070010C`; BUG.agent-walk-to-cell-with-portal, 2026-12-31). The walk ends in the
 cell, 5.5 m from the portal where the cell has such a floor point, else as far as it has (at least 1 m past the walk's

@@ -214,7 +214,7 @@ describe('5. a wielded item out of mana: its mana and its spells, and the re-wie
 
   it('"Your Tower Shield is out of Mana." puts it in observe until it is wielded again', async () => {
     api.pushChat('Your Tower Shield is out of Mana.', 0x11);
-    expect(formatObservation(api.observe())).toMatch(/gear out of mana \(its spells are off\): Tower Shield #80008329: ac_use_on a charged mana stone on an empty one, then ac_unequip and ac_equip it/);
+    expect(formatObservation(api.observe())).toMatch(/gear out of mana \(its spells are off\): Tower Shield #80008329 \(mana 0\/1089\): ac_use_on a charged mana stone on an empty one, then ac_unequip and ac_equip it/);
     host.appraisalDatas.get(SHIELD)!.int[107] = 288;
     host.appraised.push(SHIELD);
     expect(formatObservation(api.observe())).toMatch(/Tower Shield #80008329 \(mana 288\/1089\)/);

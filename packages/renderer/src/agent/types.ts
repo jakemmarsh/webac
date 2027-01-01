@@ -271,6 +271,9 @@ export interface AgentStatus {
   policy?: string;
 }
 
+/** A worn item whose own spells are off (AgentObservation.gearManaOut). */
+export interface GearSpellsOff { guid: number; name: string; mana?: { cur: number; max: number }; off?: string[]; need?: string }
+
 export interface AgentObservation {
   screen: AgentScreen;
   me: AgentSelf | null;
@@ -359,10 +362,14 @@ export interface AgentObservation {
   /** A mage with no caster wielded where the era needs one for magic mode (gear.ts casterGap). */
   casterGap?: string;
   /**
-   * Worn items whose spells the server turned off when their mana ran out ("Your X is out of Mana."), not wielded again
-   * since, with their mana when an appraisal showed it. A refill alone doesn't turn them back on (ACE: only a wield does).
+   * Worn items whose own spells are off: the server said their mana ran out ("Your X is out of Mana."), or the item itself
+   * shows it (gearSpells.ts: none of its spells on it or on you), and they were not wielded again since; with their mana
+   * when an appraisal showed it. A refill alone doesn't turn them back on (ACE: only a wield does). `off`: which spells,
+   * when known. `need`: the activation requirement you don't meet, which keeps them off.
    */
-  gearManaOut?: Array<{ guid: number; name: string; mana?: { cur: number; max: number } }>;
+  gearManaOut?: GearSpellsOff[];
+  /** This server turns a refilled item's spells back on by itself (ClassicACE's CustomDM said so this session). */
+  gearRefillWakes?: boolean;
   /** Debuffs on you that lower a maximum vital, and by what (AgentApi.vitalsLoweredText). */
   vitalsLowered?: string;
   /** With gear out of mana: the mana stones you carry and their charge ("your mana stones: Mana Stone ×2 EMPTY …"). */
@@ -513,6 +520,8 @@ export interface AgentItem {
    * 0 the server turns them off ("Your X is out of Mana."); refilled, they come back only when it is wielded again.
    */
   mana?: { cur: number; max: number };
+  /** Worn, holding mana, and its own spells off all the same (AgentObservation.gearManaOut). */
+  spellsOff?: boolean;
   /**
    * A mana stone's charge (AgentApi.withStoneCharge): `charged` with the `mana` it holds when an appraisal said (else from
    * its glow), and its ItemEfficiency (PropertyFloat 87: the share of an item's mana it takes when it drains one).

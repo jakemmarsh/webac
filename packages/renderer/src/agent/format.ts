@@ -5,7 +5,7 @@
  */
 import type { SupplyKind, SupplyLine } from './supplies.ts';
 import { emptySlotsText, formatGear, gearNote, hasGearData } from './gear.ts';
-import type { AgentChatLine, AgentEvent, AgentItem, AgentObject, AgentObservation, AgentPackSlots, AgentSpell, AgentTracePoint } from './types.ts';
+import type { GearSpellsOff, AgentChatLine, AgentEvent, AgentItem, AgentObject, AgentObservation, AgentPackSlots, AgentSpell, AgentTracePoint } from './types.ts';
 
 /**
  * A percentage (0–100) said as under `level` (0–100): whole when its rounding stays under it, else to the tenth below, so a
@@ -356,7 +356,11 @@ export function formatObservation(obs: AgentObservation, opts: { short?: boolean
   if (obs.fellowshipAlone) out.push('fellowship: only you are in it, so /f reaches no one (a fellow who logs out leaves it): recruit your partner (in sight), or quit it (ac_fellowship action=quit) if they lead one');
   if (obs.fellows?.length) out.push(`fellows: ${obs.fellows.map((f) => `${f.name} ${f.healthPct}% HP, ${f.dist !== undefined && f.bearing !== undefined ? `${Math.round(f.dist)} m ${compassPoint(f.bearing)}${f.dz !== undefined ? `, ${f.dz > 0 ? 'up' : 'down'} ${Math.abs(f.dz).toFixed(0)} m` : ''}${f.coords ? `, at ${f.coords}` : ''}${f.threats ? `, MONSTERS AT THEM: ${f.threats}` : ''}${f.stuckThreats ? `, AIMED AT THEM BUT NOT REACHING THEM: ${f.stuckThreats}` : ''}` : f.lastSeen ? `out of sight, last seen ${f.lastSeen} (walk_to ${f.name} goes there; they may have moved on)` : f.elsewhere ? `not here: ${f.elsewhere}` : f.arriving ? `not placed here yet (${f.arriving})` : 'out of sight (far away: go to them, or ask where they are)'}`).join('; ')}`);
   if (obs.gearManaOut?.length) {
-    out.push(`gear out of mana (its spells are off): ${obs.gearManaOut.map((m) => `${m.name} #${m.guid.toString(16)}${m.mana ? ` (mana ${m.mana.cur}/${m.mana.max})` : ''}`).join(', ')}: ac_use_on a charged mana stone on an empty one, then ac_unequip and ac_equip it (the server turns its spells back on only on a wield with mana in it)${obs.manaStones ? `; ${obs.manaStones}` : ''}`);
+    // Empty (or its mana unknown): a refill first. With mana in it: only the wield is missing (or a requirement).
+    const rows = (xs: GearSpellsOff[]): string => xs.map(gearOffRow).join(', ');
+    const empty = obs.gearManaOut.filter((m) => !m.mana || m.mana.cur <= 0), full = obs.gearManaOut.filter((m) => m.mana && m.mana.cur > 0);
+    if (empty.length) out.push(`gear out of mana (its spells are off): ${rows(empty)}: ${obs.gearRefillWakes ? 'ac_use_on a charged mana stone on an empty one (this server turns its spells back on by itself then)' : 'ac_use_on a charged mana stone on an empty one, then ac_unequip and ac_equip it (the server turns its spells back on only on a wield with mana in it)'}${obs.manaStones ? `; ${obs.manaStones}` : ''}`);
+    if (full.length) out.push(`gear with its spells OFF, though it has mana: ${rows(full)}: ${gearOffAdvice(full, !!obs.gearRefillWakes)}`);
   }
   if (obs.gearManaLow?.items.length) {
     const it = obs.gearManaLow.items.map((m) => `${m.name} #${m.guid.toString(16)} (${m.leftS !== undefined ? `about ${buffTimeText(m.leftS)} of mana left` : 'the server says it is low on mana: under 2 min left'}${m.mana ? `, ${m.mana.cur}/${m.mana.max} when last read` : ''})`);
@@ -468,8 +472,28 @@ export function itemMarks(it: AgentItem): string {
   return [
     it.attuned ? "attuned: can't be dropped, given or traded" : '',
     it.bonded ? 'bonded: kept when you die' : '',
-    it.manaStone ? manaStoneText(it.manaStone) : it.mana ? `mana ${it.mana.cur.toLocaleString('en-US')}/${it.mana.max.toLocaleString('en-US')}${it.mana.cur <= 0 && it.where === 'equipped' ? ' OUT: its spells are off' : ''}` : '',
+    it.manaStone ? manaStoneText(it.manaStone) : it.mana ? `mana ${it.mana.cur.toLocaleString('en-US')}/${it.mana.max.toLocaleString('en-US')}${it.mana.cur <= 0 && it.where === 'equipped' ? ' OUT: its spells are off' : it.spellsOff ? ', its spells are OFF' : ''}` : '',
   ].filter(Boolean).join(', ');
+}
+
+/** "Ring #8000ab12 (mana 500/500; off: Major Coordination)": one worn item whose spells are off. */
+export function gearOffRow(m: GearSpellsOff): string {
+  const facts = [m.mana ? `mana ${m.mana.cur}/${m.mana.max}` : '', m.off?.length ? `off: ${m.off.join(', ')}` : '', m.need ?? ''].filter(Boolean);
+  return `${m.name} #${m.guid.toString(16)}${facts.length ? ` (${facts.join('; ')})` : ''}`;
+}
+
+/**
+ * What turns the spells of worn items that hold mana back on. ACE, GDLE and the AC1999 server do it only on a wield
+ * (ACE Player_Inventory.TryActivateSpells); ClassicACE's CustomDM by itself, once the requirements are met (`wakes`).
+ */
+export function gearOffAdvice(items: readonly GearSpellsOff[], wakes: boolean): string {
+  if (wakes) return 'this server turns them back on by itself once you meet the item\'s activation requirements (ac_appraise shows them)';
+  const again = items.filter((m) => !m.need);
+  return [
+    again.length === 1 ? `the server turns them back on only when it is wielded again with mana in it: ac_unequip ${again[0].name}, then ac_equip it. If they stay off after that, you don't meet its activation requirement (ac_appraise shows it)` : '',
+    again.length > 1 ? `the server turns them back on only when each is wielded again with mana in it: ac_unequip, then ac_equip each${again.length < items.length ? ` of ${again.map((m) => m.name).join(', ')}` : ''}. One that stays off after that has an activation requirement you don't meet (ac_appraise shows it)` : '',
+    again.length < items.length ? 'a piece whose requirement you don\'t meet stays off however often you wear it' : '',
+  ].filter(Boolean).join('; ');
 }
 
 /** How a stone charges: ACE ManaStone.HandleActionUseOnTarget, an empty stone used on an item. */

@@ -19187,6 +19187,7 @@ async function main() {
         serverSelfPosition: () => serverSelfEcho,
         arrivalHeldMs: () => portalUseReporter?.arrivalHeldMs() ?? null,
         lifestoneKills: () => activeEra.login.protocol === 'ac1999',
+        manaStoneOnSelf: () => activeEra.login.protocol !== 'ac1999',
         self: () => {
           const f = movementSync?.lastSentFrame;
           if (!aceCharGuid || !f || !f.cellId) return null;

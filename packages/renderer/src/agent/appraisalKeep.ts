@@ -54,6 +54,8 @@ export function restoreAppraisals(store: Map<number, AgentAppraisal>, text: stri
       ...(typeof a.maxVelocity === 'number' ? { maxVelocity: a.maxVelocity } : {}),
       ...(typeof a.stack === 'number' ? { stack: a.stack } : {}),
       ...(a.failed === true ? { failed: true } : {}),
+      // From before this page: of unknown age, so what goes stale (a worn item's mana) is read again.
+      at: -Infinity,
     });
     n++;
   }
