@@ -4315,7 +4315,7 @@ export class ServerObjectManager {
    * mage through a timed door took its bolts in silence (2026-10-14). `blockedAt` is the ground distance (m) from you to where the bolt dies, null when it reaches the
    * target. null when the target or our body isn't known.
    */
-  lineOfFire(guid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number; agoMs?: number } } | null {
+  lineOfFire(guid: number, radius: number = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number; agoMs?: number } } | null {
     const o = this.objects.get(guid);
     const me = this.missileLocalPlayer?.();
     if (!o || !me || !this.missileEnvironmentSweep) return null;
@@ -4359,7 +4359,7 @@ export class ServerObjectManager {
    * line by walking to Bulwark after six of his 40 "no line of fire" refusals in Mountain Keep (2026-10-17 07:14–08:16Z),
    * while the 3 m open-spot search found a spot only once. null when either object or our body isn't known.
    */
-  lineOfFireFrom(guid: number, fromGuid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number } | null {
+  lineOfFireFrom(guid: number, fromGuid: number, radius: number = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number } | null {
     const o = this.objects.get(guid);
     const at = this.objects.get(fromGuid);
     const me = this.missileLocalPlayer?.();
@@ -4405,7 +4405,7 @@ export class ServerObjectManager {
    * ring, the bearing nearest the target's. `dx` / `dy` are metres east / north of you. null when there is none, or
    * the target or our body isn't known. For a refusal's advice only: the target may move meanwhile.
    */
-  openLineSpot(guid: number, maxDist = 3, radius = DEFAULT_PROJECTILE_RADIUS): { dx: number; dy: number; dist: number } | null {
+  openLineSpot(guid: number, maxDist = 3, radius: number = DEFAULT_PROJECTILE_RADIUS): { dx: number; dy: number; dist: number } | null {
     const o = this.objects.get(guid);
     const me = this.missileLocalPlayer?.();
     if (!o || !me || !this.missileEnvironmentSweep) return null;
@@ -4450,6 +4450,15 @@ export class ServerObjectManager {
       : o.collisionRadius > 0 && o.collisionHeight > 0 ? [{ guid: o.guid, x: o.worldX, y: o.worldZ, z: o.worldY, radius: o.collisionRadius, height: o.collisionHeight }] : [];
     const hit = nearestContact(sweepCylinders(from, to, radius, cylinders), sweepSpheres(from, to, radius, shapes?.spheres ?? []));
     return hit ? hit.t : 1;
+  }
+
+  /**
+   * How far along a flown bolt's path (AC global metres, `from` to `to`; `radius` its sphere's) the first wall, tree, ground or solid object
+   * stands, creatures left out; null: none (TELEM.bolt-no-effect).
+   */
+  solidOnPath(from: V3, to: V3, radius: number): number | null {
+    const c = this.missileSegmentContact(from, to, radius, 0, this.missileLandPath?.(this.missileLocalPlayer?.()?.cell ?? 0));
+    return c ? c.t * Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) : null;
   }
 
   /**

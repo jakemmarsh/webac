@@ -14,8 +14,8 @@
  *    is no creature; `at_target` it ended on the target, which took nothing; `expired` it never hit anything.
  *
  * Fed from the wire handlers, so a cast by hand is judged like the agent's. It only watches: nothing here changes a cast,
- * a turn or a move. The agent asks it one thing, whether its last bolt died where it was made ({@link
- * BoltOutcomeReporter.diedAtBirth}, BUG.routine-stays-on-dead-bolt-spot). Every era: AC1999's speech carries no type (`speechTyped`), its refusals come as a WeenieError
+ * a turn or a move. The agent asks it two things: whether its last bolt died where it was made ({@link
+ * BoltOutcomeReporter.diedAtBirth}, BUG.routine-stays-on-dead-bolt-spot), and how wide its bolts are (`boltRadius`). Every era: AC1999's speech carries no type (`speechTyped`), its refusals come as a WeenieError
  * before a UseDone of 0, and its Launch / Explode numbers are the same (PlayScript1999.ts).
  *
  * OBS.bolt-no-sign-tapped-key (2026-12-28) — a UseDone names no request, so one owed to an earlier press must not be read
@@ -30,7 +30,7 @@
  * table lists it (UnheldAttackerReporter's rule).
  */
 import { WindowCap } from './WindowCap.js';
-import { ChatMessageType, PhysicsState, WeenieError, WeenieErrorWithString } from '@ac/shared';
+import { ChatMessageType, PhysicsState, DEFAULT_PROJECTILE_RADIUS, WeenieError, WeenieErrorWithString } from '@ac/shared';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { BOLT_REACHED, CAST_OUTCOME, COMPONENTS_BURNED, MANA_DRAINED, incomingCombat } from '../agent/castLines.js';
 import { parseOwnHitLine } from '../agent/ownHitLine.js';
@@ -60,6 +60,12 @@ const SPOT_MS = 60_000;
 /** Launch and Explode sent in the create's own server tick arrive together; this allows for the link. */
 const AT_ONCE_MS = 150;
 const AT_TARGET_M = 2;
+/**
+ * A wall or tree on the bolt's path no further past its drawn end than this is what it hit, however near the target stands:
+ * two bolts at a Raider Juggernaut 2 m behind a trunk read as `at_target` (Coldeve 0x133D0008, 2027-01-01; a lightning
+ * bolt's sphere is 0.15 m, and the sweep meets the trunk at 5.25 m for 0.1 and 4.75 m for 0.2; they ended after 5).
+ */
+const SOLID_PAST_END_M = 0.5;
 /**
  * And no more than this above or below its feet (a storey): a bolt cast from a ledge or over a shaft that ends on the floor
  * straight above the target hit that floor (Coldeve 2026-12-29: targets 14 to 24 m down read as `at_target`).
@@ -112,6 +118,8 @@ export interface BoltWorld {
   behindMs?(): number | null;
   /** The style our character is in (a MotionStance). */
   stance?(): number | null;
+  /** How far from `from` a sphere of `radius` meets the first wall, tree or other solid thing on the way to `to` (m; null: none). */
+  solidOnPath?(from: Place, to: Place, radius: number): number | null;
   /** Requests with no UseDone yet (BusyCount), read before the cast counts itself. */
   owed?(): number | null;
 }
@@ -138,6 +146,8 @@ export interface BoltNoEffectEvent {
   launchMs: number | null; explodeMs: number | null; stateMs: number | null; deleteMs: number | null;
   /** How it ended, when (from the create), how far it had flown, and how far from the target's middle that was. */
   boltEnd: BoltEnd | null; lifeMs: number | null; flownM: number | null; endTargetM: number | null;
+  /** How far from its start the first wall, tree or other solid thing stands on its path, up to 0.5 m past its end (null: none). */
+  solidM: number | null;
   /** That end above (+) or below the target's feet. */
   endTargetDzM: number | null;
   /** The nearest creature already dying as it ended, from that end: ACE's CalculateDamage answers a bolt that meets one with nothing. */
@@ -183,7 +193,7 @@ export interface BoltOutcomeReporterOptions {
 }
 
 interface Bolt {
-  guid: number; at: number; ethereal: boolean; from: Place; last: Place; fromBody: number; dz: number;
+  guid: number; at: number; ethereal: boolean; radius: number; from: Place; last: Place; fromBody: number; dz: number;
   launch: number | null; explode: number | null; state: number | null; deleted: number | null;
   end: BoltEnd | null; endAt: number | null;
   /** When its create came in from the network ({@link BoltWorld.behindMs}), and from then to its end's message. */
@@ -253,6 +263,12 @@ export class BoltOutcomeReporter {
   private run: (Place & { n: number; at: number }) | null = null;
   private readonly plainTimes = new WindowCap(PLAIN_PER_WINDOW, BOLT_WINDOW_MS);
   private readonly oddTimes = new WindowCap(ODD_PER_WINDOW, BOLT_WINDOW_MS);
+  /**
+   * The sphere of the last bolt of ours (m), for the agent's line of fire: lightning's is 0.15 m, flame and shock 0.1, the
+   * others 0.04 to 0.05 (each Setup's sphere x the weenie's scale). No DAT table ties a spell to its bolt, so it is read off
+   * the bolts themselves; swept at 0.1 m, a lightning bolt's way read open where it clips a trunk.
+   */
+  boltRadius: number = DEFAULT_PROJECTILE_RADIUS;
   /** Events the rate cap held back. */
   capped = 0;
 
@@ -447,7 +463,7 @@ export class BoltOutcomeReporter {
   }
 
   /** A new object came from the server. */
-  objectCreated(o: Place & { guid: number; state: number; vx: number; vy: number; vz: number }): void {
+  objectCreated(o: Place & { guid: number; state: number; vx: number; vy: number; vz: number; radius?: number }): void {
     this.guard(() => {
       const w = this.newest, body = this.world.body();
       if (!w || !body || !(o.state & PhysicsState.Missile)) return;
@@ -468,9 +484,10 @@ export class BoltOutcomeReporter {
       // (SpellProjectile.cpp HandleExplode) hide a bolt only as it ends, and the GDL family's Explode, sent before the
       // create, never reaches us. ACE's spell_projectile_ethereal adds Ethereal alone, so a bolt that flies is not this.
       const speed = Math.hypot(o.vx, o.vy, o.vz);
+      this.boltRadius = o.radius || DEFAULT_PROJECTILE_RADIUS;
       const spent = (o.state & PhysicsState.NoDraw) !== 0, over = spent || early?.explode != null;
       w.bolts.push({
-        guid: o.guid, at: now, ethereal: (o.state & PhysicsState.Ethereal) !== 0, from, last: from, fromBody: d, dz: o.z - body.z,
+        guid: o.guid, at: now, ethereal: (o.state & PhysicsState.Ethereal) !== 0, radius: this.boltRadius, from, last: from, fromBody: d, dz: o.z - body.z,
         launch: early?.launch != null ? 0 : null, explode: early?.explode != null ? 0 : null, state: null, deleted: null,
         end: early?.explode != null ? 'explode' : spent ? 'state' : null, endAt: over ? now : null,
         heard: this.heardAt(), lifeHeard: over ? 0 : null, dyingM: over ? this.nearestDying(from) : null,
@@ -618,7 +635,8 @@ export class BoltOutcomeReporter {
     this.run = { ...place(w.body), n: row, at: now };
 
     const b = w.bolts[0] ?? null;
-    const read = readOf(w, b);
+    const solidM = b ? this.solidAhead(b) : null;
+    const read = readOf(w, b, solidM !== null);
     const plain = row === 1 && b !== null;
     const block = world.cell();
     const inBlock = (p: Place | undefined): [number | null, number | null, number | null] => (p && block
@@ -643,6 +661,7 @@ export class BoltOutcomeReporter {
       launchMs: r(b?.launch ?? null), explodeMs: r(b?.explode ?? null), stateMs: r(b?.state ?? null), deleteMs: r(b?.deleted ?? null),
       boltEnd: b ? b.end ?? 'flying' : null, lifeMs: b && b.endAt !== null ? r(b.endAt - b.at) : null,
       flownM: b ? tenth(gap(b.from, b.last)) : null, endTargetM: b ? tenth(flat(b.last, w.targetLast)) : null, endTargetDzM: b ? tenth(b.last.z - w.targetLast.z) : null,
+      solidM: solidM === null ? null : tenth(solidM),
       dyingM: b && b.dyingM !== null ? tenth(b.dyingM) : null,
       launchPitchDeg: b?.aim.pitch ?? null, launchOffDeg: b?.aim.off ?? null, launchTargetM: b ? tenth(b.aim.m) : null, launchTargetDzM: b ? tenth(b.aim.dz) : null,
       fromX, fromY, fromZ, endX, endY, endZ,
@@ -661,6 +680,16 @@ export class BoltOutcomeReporter {
     else void this.opts.monsterNames().then((all) => all.find((n) => n.toLowerCase() === key) ?? null, () => null).then(post).catch(() => undefined);
   }
 
+  /** The solid thing on a flown bolt's path, as far as just past its end. */
+  private solidAhead(b: Bolt): number | null {
+    const flown = gap(b.from, b.last);
+    if (flown < SOLID_PAST_END_M) return null;
+    const k = (flown + SOLID_PAST_END_M) / flown, on = (f: number, l: number): number => f + (l - f) * k;
+    try {
+      return this.world.solidOnPath?.(b.from, { x: on(b.from.x, b.last.x), y: on(b.from.y, b.last.y), z: on(b.from.z, b.last.z) }, b.radius) ?? null;
+    } catch { return null; }
+  }
+
   /** A sliding window's cap. */
   private allow(cap: WindowCap): boolean {
     if (cap.take(this.now())) return true;
@@ -676,6 +705,7 @@ export class BoltOutcomeReporter {
     this.others = [];
     this.pressAt = this.doneAt = this.useAt = this.failAt = null;
     this.srvStance = null;
+    this.boltRadius = DEFAULT_PROJECTILE_RADIUS;
     this.move = { at: 0, kind: '', n: 0 };
   }
 
@@ -696,7 +726,7 @@ function endedAtBirth(b: Bolt): boolean {
 }
 
 /** Which of the header's cases the signs add up to. */
-function readOf(w: Watch, b: Bolt | null): BoltRead {
+function readOf(w: Watch, b: Bolt | null, solid: boolean): BoltRead {
   if (!b) {
     if (w.lone.size) return 'unclear'; // a bolt we were never told of played its scripts
     if (w.other && w.other.m <= SPAWN_M) return 'unclear'; // it began where ours would, but not toward the target: ours or a neighbour's
@@ -707,7 +737,7 @@ function readOf(w: Watch, b: Bolt | null): BoltRead {
   if (end !== null) {
     const ranOut = flown >= RANGE_END_M[0] && flown <= RANGE_END_M[1];
     if (ranOut && b.explode !== null && b.deleted !== null && b.deleted - b.explode >= RANGE_END_DELETE_MS) return 'expired';
-    if (flat(b.last, w.targetLast) <= AT_TARGET_M && Math.abs(b.last.z - w.targetLast.z) <= AT_TARGET_DZ_M) return 'at_target';
+    if (!solid && flat(b.last, w.targetLast) <= AT_TARGET_M && Math.abs(b.last.z - w.targetLast.z) <= AT_TARGET_DZ_M) return 'at_target';
     return ranOut ? 'expired' : 'hit_thing';
   }
   return b.end === 'delete' ? 'expired' : 'unclear';

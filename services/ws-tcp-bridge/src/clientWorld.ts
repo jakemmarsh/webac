@@ -1527,7 +1527,7 @@ export interface ClientBoltEvent extends WorldIds,
   outcome: typeof BOLT_OUTCOMES[number];
   read: typeof BOLT_READS[number] | null;
   spellId: number | null; cell: string | null; monster: string | null;
-  dzM: number | null; boltDzM: number | null; endTargetDzM?: number | null; dyingM?: number | null; otherToTarget: number | null; otherToUs: number | null;
+  dzM: number | null; boltDzM: number | null; endTargetDzM?: number | null; solidM?: number | null; dyingM?: number | null; otherToTarget: number | null; otherToUs: number | null;
   launchPitchDeg?: number | null; launchOffDeg?: number | null; launchTargetM?: number | null; launchTargetDzM?: number | null;
   fromX?: number | null; fromY?: number | null; fromZ?: number | null; endX?: number | null; endY?: number | null; endZ?: number | null;
   movedKind: string | null; faceOffDeg: number | null; echoOffDeg: number | null;
@@ -1553,7 +1553,7 @@ export function sanitizeClientBolt(body: unknown): ClientBoltEvent | null {
     ...each(BOLT_FLAGS, bool),
     ...each(BOLT_COUNTS, (v) => uint(v, OBJ_COUNT)),
     ...each(BOLT_METRES, (v) => (typeof v === 'number' && v < 0 ? null : metres(v, FAR_M, 1))),
-    dzM: metres(b.dzM, FAR_M, 1), boltDzM: metres(b.boltDzM, FAR_M, 1), ...('endTargetDzM' in b ? { endTargetDzM: metres(b.endTargetDzM, FAR_M, 1) } : {}), ...('dyingM' in b ? { dyingM: typeof b.dyingM === 'number' && b.dyingM < 0 ? null : metres(b.dyingM, FAR_M, 1) } : {}), otherToTarget: metres(b.otherToTarget, FAR_M, 1), otherToUs: metres(b.otherToUs, FAR_M, 1),
+    dzM: metres(b.dzM, FAR_M, 1), boltDzM: metres(b.boltDzM, FAR_M, 1), ...('endTargetDzM' in b ? { endTargetDzM: metres(b.endTargetDzM, FAR_M, 1) } : {}), ...('solidM' in b ? { solidM: typeof b.solidM === 'number' && b.solidM < 0 ? null : metres(b.solidM, FAR_M, 1) } : {}), ...('dyingM' in b ? { dyingM: typeof b.dyingM === 'number' && b.dyingM < 0 ? null : metres(b.dyingM, FAR_M, 1) } : {}), otherToTarget: metres(b.otherToTarget, FAR_M, 1), otherToUs: metres(b.otherToUs, FAR_M, 1),
     ...each(BOLT_MS, (v) => uint(v, SESSION_MS)),
     movedKind: match(b.movedKind, /^[a-z0-9_.+-]{1,12}$/i),
     ...('launchPitchDeg' in b ? { launchPitchDeg: metres(b.launchPitchDeg, 90, 1), launchOffDeg: uint(b.launchOffDeg, 180), launchTargetM: typeof b.launchTargetM === 'number' && b.launchTargetM < 0 ? null : metres(b.launchTargetM, FAR_M, 1), launchTargetDzM: metres(b.launchTargetDzM, FAR_M, 1) } : {}),

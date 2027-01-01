@@ -254,10 +254,15 @@ export class InventoryManager {
 
   /**
    * ServerSaysMoveItem with no container (a wield, 0x23): the item leaves its container's list
-   * (RemoveContent), so the items after it move up and the server's later slots line up.
+   * (RemoveContent), so the items after it move up and the server's later slots line up, and its
+   * _containerID becomes 0, as a relog's CreateObject has it. Kept, a pack whose gear you wore out
+   * of it counted that gear as still inside: "completely full!" with slots free, and the worn pieces
+   * left with the pack when it was dropped or sold (BUG.worn-item-keeps-its-pack).
    */
   leaveContainer(guid: number): void {
     this.unlist(guid);
+    const item = this.items.get(guid);
+    if (item) item.containerId = 0;
   }
 
   /** One container's list in order (guids the client may not hold yet included). */

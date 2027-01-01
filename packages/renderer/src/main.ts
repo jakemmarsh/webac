@@ -10918,7 +10918,7 @@ async function main() {
       }
       if (!isUpdate && ((data.physicsState ?? 0) & AcePhysicsState.Missile)) { // TELEM.bolt-no-effect
         const o = serverObjectManager?.getObject(data.guid);
-        if (o) boltOutcomeReporter?.objectCreated({ guid: o.guid, state: data.physicsState, x: o.worldX, y: o.worldZ, z: o.worldY, vx: data.velocityX ?? 0, vy: data.velocityY ?? 0, vz: data.velocityZ ?? 0 });
+        if (o) boltOutcomeReporter?.objectCreated({ guid: o.guid, state: data.physicsState, x: o.worldX, y: o.worldZ, z: o.worldY, vx: data.velocityX ?? 0, vy: data.velocityY ?? 0, vz: data.velocityZ ?? 0, radius: serverObjectManager!.getMissileBody(o.guid)?.radius });
       }
       // SmartBox::ProcessObjectNetBlobs @ 00454b20 — the queued messages now.
       pendingPlayScripts.replayFor(data.guid, performance.now());
@@ -15798,6 +15798,7 @@ async function main() {
       behindMs: () => aceConnection.getDiagnostics().snapAgeMs ?? null, // read in a message's handler: the worker stamps each one
       stance: () => animController?.stanceId ?? null,
       owed: () => busyCount.value,
+      solidOnPath: (from, to, radius) => serverObjectManager?.solidOnPath(from, to, radius) ?? null,
     };
     exposeDebugGlobal('__pendingCasts', pendingCasts); // debug visibility
 
@@ -19242,10 +19243,10 @@ async function main() {
           const ids = (f: { attr1: number; attr2: number }): number[] => [f.attr1, f.attr2].filter((a) => a > 0);
           return { health: ids(t.maxHealth), stamina: ids(t.maxStamina), mana: ids(t.maxMana) };
         },
-        lineOfFire: (guid) => serverObjectManager?.lineOfFire(guid) ?? null,
+        lineOfFire: (guid) => serverObjectManager?.lineOfFire(guid, boltOutcomeReporter?.boltRadius) ?? null,
         boltDiedAtBirth: (guid) => boltOutcomeReporter?.diedAtBirth(guid) ?? false,
-        lineOfFireOpenSpot: (guid) => serverObjectManager?.openLineSpot(guid) ?? null,
-        lineOfFireFrom: (guid, from) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null,
+        lineOfFireOpenSpot: (guid) => serverObjectManager?.openLineSpot(guid, undefined, boltOutcomeReporter?.boltRadius) ?? null,
+        lineOfFireFrom: (guid, from) => serverObjectManager?.lineOfFireFrom(guid, from, boltOutcomeReporter?.boltRadius) ?? null,
         // An arrow's or bolt's real path: the server's ballistic arc from its spawn point (ServerObjectManager.missileArcOfFire).
         // The server family launches it its own way (the string wire names the family, as fallServer below): ACE
         // tilts the spawn point by the aim motion, the GDLE family (GDL / GDLE, the AC1999 server) starts it at
