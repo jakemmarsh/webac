@@ -7,6 +7,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CLAUDE_ACTIVE_MS, ClaudeControl, PLAYER_IDLE_RESUME_MS } from '../packages/renderer/src/agent/claudeControl';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi';
+import { presetProfile } from '@ac/shared';
+import { FakeHost } from './_harness/agentFake';
 import { TabRelay } from '../packages/renderer/src/agent/relayTab';
 import { parsePairingCommand } from '../packages/renderer/src/agent/claudePairing';
 import { formatStatus } from '../tools/ac-agent/tools';
@@ -24,6 +27,84 @@ function setup() {
   const call = async (method: string, args: unknown[] = [], app = 'Claude') => { await relay.handle({ id: ++id, method, args, deadlineMs: 5000, app }); return sent[sent.length - 1]; };
   return { control, said, did, call, advance: (ms: number) => { t += ms; } };
 }
+
+/** The real RoutineEngine behind ClaudeControl's hooks, as main.ts wires them, on one fake clock. */
+function withRoutine() {
+  let t = 1_000_000;
+  const said: string[] = [];
+  const timers: Array<{ at: number; fn: () => void }> = [];
+  const api = new AgentApi(new FakeHost() as never);
+  const control = new ClaudeControl({
+    stopMoving: () => { api.stopMoving('player'); }, pauseRoutine: () => { api.routine.pause('takeover'); },
+    resumeRoutine: () => api.routine.resumeTakeover(), say: (s) => said.push(s), stillActing: () => api.routine.status().running,
+  }, () => t, (fn, ms) => timers.push({ at: t + ms, fn }));
+  control.gate('routineStart', [], 'Claude');
+  api.routine.start({ ...presetProfile('melee-hunt'), name: 'Hunt' });
+  const advance = (ms: number): void => {
+    const end = t + ms;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      if (!timers.length || timers[0].at > end) break;
+      const next = timers.shift()!; t = next.at; next.fn();
+    }
+    t = end;
+  };
+  return { control, api, said, advance, paused: () => api.routine.status().paused };
+}
+
+describe('a routine paused by a takeover carries on as the player was told (BUG.takeover-routine-stays-paused)', () => {
+  it('after 60 s with no player input, counted from the last one, and only then', () => {
+    const { control, said, advance, paused } = withRoutine();
+    control.playerInput();
+    expect(paused()).toBe(true);
+    advance(40_000);
+    control.playerInput();
+    advance(PLAYER_IDLE_RESUME_MS - 1);
+    expect(paused()).toBe(true);
+    advance(1);
+    expect(paused()).toBe(false);
+    expect(control.control).toBe('ai');
+    expect(said.at(-1)).toBe("Claude's routine carries on.");
+    // It can be taken over again.
+    control.playerInput();
+    expect(paused()).toBe(true);
+    advance(PLAYER_IDLE_RESUME_MS);
+    expect(paused()).toBe(false);
+  });
+
+  it('/automation resume carries it on at once; /automation pause holds it however long', () => {
+    const { control, advance, paused } = withRoutine();
+    control.playerInput();
+    expect(control.resume()).toBe('Claude can play again; its routine carries on.');
+    expect(paused()).toBe(false);
+    advance(1000);
+    control.playerInput();
+    control.pause();
+    advance(10 * PLAYER_IDLE_RESUME_MS);
+    expect(paused()).toBe(true);
+    control.resume();
+    expect(paused()).toBe(false);
+  });
+
+  it('never one paused by hand since, stopped, or already paused before the takeover', () => {
+    const a = withRoutine();
+    a.control.playerInput();
+    a.api.routine.resume();
+    a.api.routine.pause();
+    a.advance(2 * PLAYER_IDLE_RESUME_MS);
+    expect(a.paused()).toBe(true);
+    const b = withRoutine();
+    b.control.playerInput();
+    b.api.routine.stop('stopped', 'player');
+    b.advance(2 * PLAYER_IDLE_RESUME_MS);
+    expect(b.api.routine.status().running).toBe(false);
+    const c = withRoutine();
+    c.api.routine.pause();
+    c.control.playerInput();
+    c.advance(2 * PLAYER_IDLE_RESUME_MS);
+    expect(c.paused()).toBe(true);
+  });
+});
 
 describe('the player and Claude', () => {
   it('Claude acts; the player acts too: Claude stops, its routine pauses, acting is refused, reading still answers', async () => {

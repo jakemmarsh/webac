@@ -7,7 +7,8 @@
  *   routine the AI started pauses, and the AI's acting calls are refused
  *   until the player has been idle 60 s or types `/automation resume`.
  *   Reading calls (observe, status, inventory …) still answer, so the AI
- *   can see what changed.
+ *   can see what changed. A routine paused that way carries on by itself after the same 60 s
+ *   (BUG.takeover-routine-stays-paused), as the player's line says, or at `/automation resume`.
  * - **Pause** (`/automation pause`) refuses every call but `status` until resume.
  * - **History:** the last 100 calls (time, method, ok, ms) for
  *   `/automation ai`, no arguments kept.
@@ -59,6 +60,8 @@ export interface ControlHooks {
   stopMoving(): void;
   /** Pause the routine the AI started, if it is running. */
   pauseRoutine(): void;
+  /** Carry on with the routine pauseRoutine paused; false when there is none, or somebody else paused, resumed or stopped it since. */
+  resumeRoutine?(): boolean;
   /** Another app than before is calling (kept for the next page). */
   named?(app: string): void;
   /** The player has a question to answer before the call can go on (agent/playerConsent.ts): what the AI is told. */
@@ -84,11 +87,15 @@ export class ClaudeControl {
   private announced = false;
   /** The AI started a routine through the relay (so a take-over pauses it). */
   claudeRoutine = false;
+  /** pauseRoutine paused it and nothing has carried it on yet. */
+  private routineWaits = false;
+  private idleTimer: unknown = null;
   readonly history: HistoryEntry[] = [];
   /** The AI app playing ("ChatGPT"), as the bridge names it; null: not told yet. */
   app: string | null = null;
 
-  constructor(private readonly hooks: ControlHooks, private readonly now: () => number = () => Date.now()) {}
+  constructor(private readonly hooks: ControlHooks, private readonly now: () => number = () => Date.now(),
+    private readonly later: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms)) {}
 
   /** Before a relay call runs: why it is refused, or null. */
   gate(method: string, args: unknown[] = [], app?: string): string | null {
@@ -110,6 +117,7 @@ export class ClaudeControl {
       this.lastActAt = this.now();
       if (method === 'routineStart') this.claudeRoutine = true;
       if (method === 'routineStop') this.claudeRoutine = false;
+      if (method === 'routineStart' || method === 'routineStop') this.routineWaits = false;
       if (!this.announced) { this.announced = true; this.hooks.say(`${aiName(this.app)} is playing this character. Act yourself to take over; /automation pause stops it.`); }
     }
     return null;
@@ -131,15 +139,41 @@ export class ClaudeControl {
     if (t - this.lastActAt > CLAUDE_ACTIVE_MS && !this.hooks.stillActing?.(this.claudeRoutine)) return;
     this.control = 'player';
     this.hooks.stopMoving();
-    if (this.claudeRoutine) this.hooks.pauseRoutine();
+    this.holdRoutine();
+    this.watchIdle();
     this.hooks.say(`You took control; ${aiName(this.app, true)} stopped. It carries on after you've been idle ${PLAYER_IDLE_RESUME_MS / 1000} s, or type /automation resume.`);
+  }
+
+  private holdRoutine(): void {
+    if (!this.claudeRoutine) return;
+    this.hooks.pauseRoutine();
+    this.routineWaits = true;
+  }
+
+  /** One timer while a taken-over routine waits: it goes off when the player has been idle long enough. */
+  private watchIdle(): void {
+    if (!this.routineWaits || this.idleTimer !== null) return;
+    const left = Math.max(0, this.lastPlayerAt + PLAYER_IDLE_RESUME_MS - this.now());
+    this.idleTimer = this.later(() => {
+      this.idleTimer = null;
+      if (!this.routineWaits || this.paused) return; // carried on or replaced; or `/automation resume` will
+      if (this.now() - this.lastPlayerAt < PLAYER_IDLE_RESUME_MS) { this.watchIdle(); return; }
+      this.control = 'ai';
+      if (this.carryOn()) this.hooks.say(`${aiName(this.app)}'s routine carries on.`);
+    }, left);
+  }
+
+  private carryOn(): boolean {
+    if (!this.routineWaits) return false;
+    this.routineWaits = false;
+    return this.hooks.resumeRoutine?.() ?? false;
   }
 
   pause(): string {
     if (this.paused) return `${aiName(this.app)} is already paused. /automation resume hands back.`;
     this.paused = true;
     this.hooks.stopMoving();
-    if (this.claudeRoutine) this.hooks.pauseRoutine();
+    this.holdRoutine();
     return `${aiName(this.app)} is paused: its calls are refused. /automation resume hands back.`;
   }
 
@@ -147,6 +181,7 @@ export class ClaudeControl {
     const was = this.paused || this.control === 'player';
     this.paused = false;
     this.control = 'ai';
+    if (this.carryOn()) return `${aiName(this.app)} can play again; its routine carries on.`;
     return was ? `${aiName(this.app)} can play again.` : `${aiName(this.app)} already has control.`;
   }
 

@@ -423,6 +423,8 @@ export class RoutineEngine {
   private rareAt = -Infinity;
   private stopRequested = false;
   private paused = false;
+  /** Paused because the player took over from the AI (ClaudeControl), so resumeTakeover may carry it on; any other pause is the player's own. */
+  private pausedByTakeover = false;
   /** Events at or before this sequence number are already accounted for (portal / death conditions). */
   private eventMark = 0;
   /** The route the macro walks (load-route / VTank's Embed Nav). */
@@ -796,10 +798,14 @@ export class RoutineEngine {
   }
 
   /** Hold still (the current action finishes its step; nothing new starts) until resume(). */
-  pause(): AgentResult {
+  pause(by: 'hand' | 'takeover' = 'hand'): AgentResult {
     if (!this.profile) return { ok: false, message: 'no routine is running' };
-    if (this.paused) return { ok: true, message: 'already paused' };
+    if (this.paused) {
+      if (by === 'hand') this.pausedByTakeover = false;
+      return { ok: true, message: 'already paused' };
+    }
     this.paused = true;
+    this.pausedByTakeover = by === 'takeover';
     this.vt?.leavePost();
     this.starve.end();
     this.gen++;
@@ -807,6 +813,14 @@ export class RoutineEngine {
     this.note('paused');
     this.api.routineEvent(`your routine "${this.profile.name}" is paused: the player took control or paused it`, true);
     return { ok: true, message: `paused "${this.profile.name}"` };
+  }
+
+  /** BUG.takeover-routine-stays-paused — carry on after a takeover's pause; never one the player or the AI made since. */
+  resumeTakeover(): boolean {
+    if (!this.profile || !this.paused || !this.pausedByTakeover) return false;
+    this.resume();
+    this.api.routineEvent(`your routine "${this.profile.name}" carries on: the player handed back`, true);
+    return true;
   }
 
   resume(): AgentResult {

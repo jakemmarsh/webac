@@ -18801,9 +18801,11 @@ async function main() {
     };
     const claudeSay = (text: string) => gameUI.addSystemMessage(`[${claudeControl.app ?? 'AI'}] ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System);
     // The player always wins (agent/claudeControl.ts): acting while Claude plays takes over.
-    const claudeControl = new ClaudeControl({
+    const claudeControl: ClaudeControl = new ClaudeControl({
       stopMoving: () => { (relaySurface?.stopMoving as ((by?: string) => unknown) | undefined)?.('player'); },
-      pauseRoutine: () => { (relaySurface?.routinePause as (() => unknown) | undefined)?.(); },
+      pauseRoutine: () => { claudeRoutineHold?.pause('takeover'); },
+      // Not once the AI was switched off here, or the world forbids automation.
+      resumeRoutine: (): boolean => tabRelay.on && (claudeRoutineHold?.resumeTakeover() ?? false),
       say: claudeSay,
       named: (app) => { try { relayStorage?.setItem(aiNameKey(relayKey()), app); } catch { /* blocked: this page only */ } },
       waitingFor: () => (playerConsent.waiting ? 'waiting for the player to answer Yes or No in the game; it goes on by itself on a Yes. ac_wait types=task-done, or ask them to look at the game' : null),
@@ -18816,6 +18818,7 @@ async function main() {
     /** The AI app's name, for the game's lines: this page's caller, else the one that last played this account here. */
     const loadAiName = (): void => { try { claudeControl.app = relayStorage?.getItem(aiNameKey(relayKey())) || null; } catch { claudeControl.app = null; } };
     let claudeStillActing: (claudeRoutine: boolean) => boolean = () => false;
+    let claudeRoutineHold: Pick<AgentApi['routine'], 'pause' | 'resumeTakeover'> | null = null;
     const tabRelay = new TabRelay((t) => aceConnection.sendBridgeText(t), () => relaySurface, claudeControl);
     tabRelay.returning = () => sessionLifecycle.resumingWorld;
     /**
@@ -19998,6 +20001,7 @@ async function main() {
       relaySurface = agentApi.surface() as unknown as Record<string, unknown>;
       stopAgentActing = () => { if (agentApi.routine.status().running) agentApi.routine.stop('this server does not allow automation', 'player'); if (agentApi.hasTask) agentApi.stopMoving(); };
       if (serverAutomation.forbidden) stopAgentActing();
+      claudeRoutineHold = agentApi.routine;
       claudeStillActing = (claudeRoutine) => agentApi.hasTask || (claudeRoutine && agentApi.routine.status().running);
       // ac_status also says who has control (the tab's ClaudeControl).
       relaySurface.status = () => ({ ...agentApi.status(), control: claudeControl.paused ? 'paused' : claudeControl.control });
