@@ -145,12 +145,12 @@ describe.skipIf(!haveDat)('the real Yanshi (0xB470): walks from the lifestone ou
     expect(r.walked).toBeLessThan(most);
   }, 180_000);
 
-  it('a page three times slower finds the gate too: a search out of time is no proof of walls', async () => {
-    cost *= 3;
+  it('a page seven times slower finds the gate too: a search out of time is no proof of walls', async () => {
+    cost *= 7; // (three was enough while a walk planned in the ticks only: AgentApi.planOn)
     const r = await walk(169, 145);
     expect(r.traces).toMatch(/the search ran out of time; searching 150 m round/);
     expect(r.traces).toMatch(/the way round is \d+ m/);
-    // Out by the gate and on: there, or still on its way when the walk's own time ends (its searches stand three times as long).
+    // Out by the gate and on: there, or still on its way when the walk's own time ends (its searches stand that much longer).
     expect(r.ok || /still on the way/.test(r.message), r.message).toBe(true);
     expect(r.walked).toBeGreaterThan(100);
   }, 180_000);

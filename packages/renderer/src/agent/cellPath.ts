@@ -59,6 +59,8 @@ export interface Vec3 { x: number; y: number; z: number }
  * search walked straight through (both stream players, ten times in an hour, 2026-10-19 13:46–14:47Z).
  */
 export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; landing?: number | null; landingCell?: number; grounded?: boolean;
+  /** A floor opening the upper cell's own floor lies right across (a slab, a grate): nothing falls through (no `landing`). */
+  covered?: boolean;
   /** The opening's own polygon (landblock frame): what lies in a horizontal one, seen from above (decksOf). */
   outline?: Vec3[] }
 
@@ -184,6 +186,26 @@ function floorUnder(floors: FloorPoly[], x: number, y: number, top: number): num
     if (z <= top + 0.05 && (best === null || z > best)) best = z;
   }
   return best;
+}
+
+/** A floor this near an opening's height (m) lies in it: a body over the opening stands on it. */
+const COVER_LEVEL_M = 0.5;
+/** An opening is looked over for a hole in its cover this finely (m): less than a body's width. */
+const COVER_SAMPLE_M = 0.25;
+
+/**
+ * Whether the upper cell's own floor (`floors`, its statics' included) lies over the whole of floor opening `d`: nothing
+ * falls through it. The pits of 0x8904 (0x890402D9 and 0x890402DF, z 18) have static 0x02000898, a solid 10 × 10 m floor, across
+ * an opening as big: a route down through them dropped the body 6 m into a pit with no way out (2026-12-31).
+ */
+export function floored(floors: FloorPoly[], d: CellDoor): boolean {
+  const lid = floors.filter((f) => f.pts.some((q) => Math.abs(q.z - d.at.z) <= COVER_LEVEL_M));
+  if (!lid.length || !d.outline) return false;
+  const xs = d.outline.map((q) => q.x), ys = d.outline.map((q) => q.y);
+  for (let x = Math.min(...xs) + COVER_SAMPLE_M / 2; x < Math.max(...xs); x += COVER_SAMPLE_M) for (let y = Math.min(...ys) + COVER_SAMPLE_M / 2; y < Math.max(...ys); y += COVER_SAMPLE_M) {
+    if (insideXY(d.outline, x, y) && !lid.some((f) => insideXY(f.pts, x, y) && Math.abs(zOn(f, x, y) - d.at.z) <= COVER_LEVEL_M)) return false;
+  }
+  return true;
 }
 
 /** A polygon's area (m²). */
@@ -361,13 +383,14 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
     if (apart.length && rest.length && rest.every((f) => f.pts.every((q) => q.z < d.at.z - CLIMB_REACH_M))) d.climb = false;
     d.landing = floorUnder(d.climb ? fl : rest, d.at.x, d.at.y, d.at.z);
     if (d.landing !== null) d.landingCell = below;
+    if (!d.climb && floored(floors.get(below === d.a ? d.b : d.a) ?? [], d)) { d.covered = true; d.landing = null; delete d.landingCell; }
   }
   // A fall down a shaft: no floor of the cell below lies under the opening (an air cell, or a storey with its own hole
   // there), so the body falls on through that cell's floor opening to the first floor under the point. The doll
   // dungeon's rift 0x029002E7 falls through 0x0298, 0x0235, 0x01EE, the edge slivers of 0x01B6, 0x0155 and 0x012C onto
   // 0x010B's floor 42 m down (2026-10-16); with "no landing" every such shaft was unroutable and its depth unknown.
   for (const list of doors.values()) for (const d of list) {
-    if (d.below === undefined || d.climb || d.landing !== null || d.b === 0xFFFF) continue;
+    if (d.below === undefined || d.climb || d.covered || d.landing !== null || d.b === 0xFFFF) continue;
     const l = shaftLanding(doors, floors, d);
     if (l) { d.landing = l.z; d.landingCell = l.cell; }
   }
@@ -621,6 +644,25 @@ function groundExits(g: CellGraph, cellDat: DatDatabase, portalDat: DatDatabase,
   return ok;
 }
 
+/** A graph read while a file of it was still on its way is read again after this long (ms). */
+export const INCOMPLETE_GRAPH_KEEP_MS = 1000;
+/**
+ * The landblocks' cell graphs for the agent's routes and map coordinates. One read while a streamed file was still in
+ * flight may lack doors or floors: it stands in for INCOMPLETE_GRAPH_KEEP_MS and is then read again, until it is complete.
+ * It was read again at every route and floor asked of it, 32-59 ms each at 0x8904 and dozens of them a routine step.
+ */
+export function cellGraphCache(load: (landblock: number) => CellGraph, now: () => number): (cell: number) => CellGraph {
+  const kept = new Map<number, { g: CellGraph; until: number }>();
+  return (cell) => {
+    const lb = (cell & 0xffff0000) >>> 0;
+    const had = kept.get(lb);
+    if (had && now() < had.until) return had.g;
+    const g = load(lb);
+    kept.set(lb, { g, until: g.complete === false ? now() + INCOMPLETE_GRAPH_KEEP_MS : Infinity });
+    return g;
+  };
+}
+
 /** Whether `p` (feet) stands on one of the surfaces outside doorway `d`: already up on its porch. */
 function standsOutside(g: CellGraph, d: CellDoor, p: Vec3): boolean {
   return (g.exitFloors?.get(d) ?? []).some((f) => insideXY(f.pts, p.x, p.y) && Math.abs(zOn(f, p.x, p.y) - p.z) <= 0.5);
@@ -815,42 +857,95 @@ function passable(d: CellDoor, c: number, maxDrop: number): boolean {
   return d.landing !== null && d.landing !== undefined && d.at.z - d.landing <= maxDrop;
 }
 
+/** A doorway as the route search reads it: its node (one for both cells' copies of it) and that node's point. */
+interface IndexedDoor { d: CellDoor; cell: number; k: string; p: RoutePoint; low: boolean }
+const doorIndexes = new WeakMap<CellGraph, { all: IndexedDoor[]; byCell: Map<number, IndexedDoor[]> }>();
+/**
+ * The graph's doorways with what every search asks of each of them, worked out once per graph. A search built the nodes'
+ * names and points for every doorway of the landblock afresh, and named a room's doorways again at each step: 9 ms to find
+ * no way through 0x8904's 1,750 doorways, asked of every monster near a melee routine (PERF.routine-nav-plan-stall-in-crowd).
+ */
+function doorIndex(g: CellGraph): { all: IndexedDoor[]; byCell: Map<number, IndexedDoor[]> } {
+  let ix = doorIndexes.get(g);
+  if (ix) return ix;
+  ix = { all: [], byCell: new Map() };
+  for (const [cell, list] of g.doors) {
+    const mine = list.map((d): IndexedDoor => {
+      const fall = d.below !== undefined && !d.climb && d.landing !== null && d.landing !== undefined;
+      const p: RoutePoint = Math.abs(d.normal.z) > 0.7 && !d.slanted ? { ...d.at, floor: true, ...(fall ? { drop: d.at.z - d.landing!, landing: d.landing! } : {}) } : withFeet(d, d.slanted ? slantFoot(d) : d.at);
+      return { d, cell, k: d.a < d.b ? `${d.a}:${d.b}` : `${d.b}:${d.a}`, p, low: tooLow(d) };
+    });
+    ix.byCell.set(cell, mine);
+    for (const e of mine) ix.all.push(e);
+  }
+  doorIndexes.set(g, ix);
+  return ix;
+}
+
+/** The search's open nodes, nearest first; of two as near, the one opened first. */
+class OpenNodes {
+  private heap: Array<{ n: string; d: number; seq: number }> = [];
+  private seqOf = new Map<string, number>();
+  private before(a: { d: number; seq: number }, b: { d: number; seq: number }): boolean { return a.d < b.d || (a.d === b.d && a.seq < b.seq); }
+  push(n: string, d: number): void {
+    let seq = this.seqOf.get(n);
+    if (seq === undefined) this.seqOf.set(n, seq = this.seqOf.size);
+    const h = this.heap, e = { n, d, seq };
+    let i = h.length;
+    for (h.push(e); i > 0;) { const up = (i - 1) >> 1; if (!this.before(e, h[up])) break; h[i] = h[up]; i = up; }
+    h[i] = e;
+  }
+  pop(): { n: string; d: number } | undefined {
+    const h = this.heap, top = h[0], e = h.pop();
+    if (!e || !h.length) return top;
+    let i = 0;
+    for (;;) {
+      let c = 2 * i + 1;
+      if (c >= h.length) break;
+      if (c + 1 < h.length && this.before(h[c + 1], h[c])) c++;
+      if (!this.before(h[c], e)) break;
+      h[i] = h[c]; i = c;
+    }
+    h[i] = e;
+    return top;
+  }
+}
+
 function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, avoid: Vec3[], bodySized: boolean, opts: RouteOptions = {}): RoutePoint[] | null {
   const maxDrop = opts.maxDrop ?? Infinity;
   fromCell >>>= 0; toCell >>>= 0;
   if (fromCell === toCell) return [to];
-  const key = (d: CellDoor): string => (d.a < d.b ? `${d.a}:${d.b}` : `${d.b}:${d.a}`);
+  const index = doorIndex(g);
   // Node positions: average both sides' centroid copies (they coincide up to float error).
   const pos = new Map<string, RoutePoint>();
   const door = new Map<string, CellDoor>();
   const cellsOf = new Map<string, number[]>();
   // Doorways out of the start cell a shut door leaves out that the body walks out by all the same (walksTo).
   const outBy = new Set<string>();
-  const usable = (d: CellDoor): boolean => d.b !== 0xFFFF && !(bodySized && tooLow(d)) && !avoid.some((a) => samePoint(a, d.at)) && (!shutIn(d, opts.closed) || outBy.has(key(d)));
+  const usable = ({ d, k, low }: IndexedDoor): boolean => d.b !== 0xFFFF && !(bodySized && low) && !avoid.some((a) => samePoint(a, d.at)) && (!shutIn(d, opts.closed) || outBy.has(k));
   const mid = opts.walksTo && opts.closed?.length ? g.centers?.get(fromCell) : undefined;
-  if (mid) for (const d of g.doors.get(fromCell) ?? []) {
+  if (mid) for (const { d, k } of index.byCell.get(fromCell) ?? []) {
     const h = Math.hypot(d.normal.x, d.normal.y);
     if (h < 0.5 || !shutIn(d, opts.closed)) continue;
     const out = ((mid.x - d.at.x) * d.normal.x + (mid.y - d.at.y) * d.normal.y > 0 ? -1 : 1) * STEP_THROUGH_M / h;
-    if (opts.walksTo!({ x: d.at.x + d.normal.x * out, y: d.at.y + d.normal.y * out, z: from.z })) outBy.add(key(d));
+    if (opts.walksTo!({ x: d.at.x + d.normal.x * out, y: d.at.y + d.normal.y * out, z: from.z })) outBy.add(k);
   }
-  for (const [cell, list] of g.doors) for (const d of list) {
-    if (!usable(d)) continue;
-    const k = key(d);
-    if (!door.has(k)) door.set(k, d);
-    if (!pos.has(k)) {
-      const fall = d.below !== undefined && !d.climb && d.landing !== null && d.landing !== undefined;
-      pos.set(k, Math.abs(d.normal.z) > 0.7 && !d.slanted ? { ...d.at, floor: true, ...(fall ? { drop: d.at.z - d.landing!, landing: d.landing! } : {}) } : withFeet(d, d.slanted ? slantFoot(d) : d.at));
-    }
-    const cs = cellsOf.get(k) ?? [];
-    cs.push(cell);
-    cellsOf.set(k, cs);
+  // Each room's doorways this search may use.
+  const doorsOf = new Map<number, IndexedDoor[]>();
+  for (const e of index.all) {
+    if (!usable(e)) continue;
+    const { d, cell, k } = e;
+    if (!door.has(k)) { door.set(k, d); pos.set(k, e.p); }
+    const cs = cellsOf.get(k);
+    if (cs) cs.push(cell); else cellsOf.set(k, [cell]);
+    const mine = doorsOf.get(cell);
+    if (mine) mine.push(e); else doorsOf.set(cell, [e]);
   }
-  const doorsIn = (cell: number): string[] => (g.doors.get(cell) ?? []).filter(usable).map(key);
   const START = 'start', GOAL = 'goal';
   const best = new Map<string, number>([[START, 0]]);
   const prev = new Map<string, string>();
-  const open = new Set<string>([START]);
+  const open = new OpenNodes();
+  open.push(START, 0);
   const done = new Set<string>();
   const posOf = (n: string): RoutePoint => (n === START ? from : n === GOAL ? to : pos.get(n)!);
   // Doors reached by a leap across an air cell, and the gap's width.
@@ -882,14 +977,14 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   };
   // Cells a node touches: start/goal are inside one cell, a door joins two.
   const cellsAt = (n: string): number[] => (n === START ? [fromCell] : n === GOAL ? [toCell] : cellsOf.get(n) ?? []);
-  while (open.size) {
-    let n = '', nd = Infinity;
-    for (const o of open) { const d = best.get(o)!; if (d < nd) { nd = d; n = o; } }
-    open.delete(n);
+  for (let at = open.pop(); at; at = open.pop()) {
+    const { n, d: nd } = at;
+    if (done.has(n)) continue; // opened again nearer since, and walked from there
     if (n === GOAL) break;
     done.add(n);
     for (const c of cellsAt(n)) {
-      const next = doorsIn(c);
+      const mine = doorsOf.get(c) ?? [];
+      const next = mine.map((e) => e.k);
       if (c === toCell) next.push(GOAL);
       for (const m of next) {
         if (m === n || done.has(m)) continue;
@@ -909,11 +1004,11 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
         }
         // Up over a sill no step climbs, from this side of it. Two cells can share a doorway and the window over it (0x0002,
         // cells 0x209 / 0x1FB): one node here, and high only when every opening between them is.
-        const own = dm && leap === undefined ? (g.doors.get(c) ?? []).filter((x) => usable(x) && key(x) === m) : [];
-        const high = own.length > 0 && own.every((x) => (sillRise(g, x, c) ?? 0) > SILL_STEP_M);
+        const own = dm && leap === undefined ? mine.filter((x) => x.k === m) : [];
+        const high = own.length > 0 && own.every((x) => (sillRise(g, x.d, c) ?? 0) > SILL_STEP_M);
         const d = nd + dist(posOf(n), posOf(m)) + (posOf(m).drop !== undefined ? DROP_PENALTY_M : 0) + (leap !== undefined ? LEAP_PENALTY_M : 0) + (high ? SILL_PENALTY_M : 0);
         if (d < (best.get(m) ?? Infinity)) {
-          best.set(m, d); prev.set(m, n); open.add(m);
+          best.set(m, d); prev.set(m, n); open.push(m, d);
           if (leap !== undefined) leapTo.set(m, leap); else leapTo.delete(m);
         }
       }
@@ -960,7 +1055,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
     const t = l2 > 0 ? Math.max(0, Math.min(1, ((m.x - p.x) * dx + (m.y - p.y) * dy) / l2)) : 0;
     return Math.hypot(p.x + t * dx - m.x, p.y + t * dy - m.y) > SLANT_OFF_LINE_M;
   };
-  return nodes.map((n, i) => (leapTo.has(n) ? leapPoint(n, i) : posOf(n))).filter((_, i) => !intoAir(nodes[i], nodes[i + 1]) && !leapTo.has(nodes[i + 1]) && !(nodes[i + 1] !== undefined && door.get(nodes[i])?.slanted && !offLine(i)));
+  return nodes.map((n, i) => (leapTo.has(n) ? leapPoint(n, i) : n === GOAL ? to : { ...posOf(n) })).filter((_, i) => !intoAir(nodes[i], nodes[i + 1]) && !leapTo.has(nodes[i + 1]) && !(nodes[i + 1] !== undefined && door.get(nodes[i])?.slanted && !offLine(i)));
 }
 
 /** A doorway's feet within this height of a bridge's deck stands on it (m). */
@@ -1354,7 +1449,7 @@ export function routeCutOff(g: CellGraph, fromCell: number, from: Vec3, toCell: 
     for (const f of fl) for (const q of f.pts) if (q.z > top.z) top = { cell: c, z: q.z };
     for (const d of g.doors.get(c) ?? []) {
       // Up through an opening no stair climbs to, into a cell you can't walk to.
-      if (d.b === 0xFFFF || d.below !== c || d.climb || reach.has(d.b >>> 0)) continue;
+      if (d.b === 0xFFFF || d.below !== c || d.climb || d.covered || reach.has(d.b >>> 0)) continue;
       const above = d.b >>> 0;
       // A dead end overhead (a shaft whose only opening is this one) leads nowhere.
       if (g.airCells?.has(above) && (g.doors.get(above) ?? []).filter((e) => e.b !== 0xFFFF && (e.b >>> 0) !== c && !reach.has(e.b >>> 0)).length === 0) continue;

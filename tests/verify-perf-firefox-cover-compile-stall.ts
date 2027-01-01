@@ -295,7 +295,7 @@ describe('PERF.firefox-cover-compile-stall — with KHR_parallel_shader_compile 
     await untilWarmStarts(h);
     expect(calls).toEqual([h.scene]);
     expect(h.stub.log.linkWaits).toBe(0);
-    expect(h.warm.stats.sliceSteps).toBe(0);
+    expect(h.warm.stats.slicedLinks).toBe(0); // its steps upload textures only (OBS.gtx960-context-lost)
     expect(h.warm.stats.slicedBatches).toBe(0);
     await flush();
     for (let i = 0; i < WARM_HEADINGS + 2; i++) h.frame();

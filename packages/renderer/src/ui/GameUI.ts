@@ -170,6 +170,7 @@ import {
   SPELLBAR_CAST_BUTTON, SPELLBAR_SPELL_NAME_TEXT, SPELLBAR_ENDOWMENT_ICON,
 } from './HudTooltips.js';
 import { collapseHiddenElements, datRect, placeRect } from './CollapseHidden.js';
+import { FellowRow, type FellowRowDeps } from './FellowshipRows.js';
 import { fellowshipOneRow, FELLOWSHIP_BUTTONS_TOP, FELLOWSHIP_BUTTONS_BOTTOM, FELLOWSHIP_LIST_IDS } from './FellowshipButtonRow.js';
 import {
   MAP_IMAGE, mapClickTeleportCell, MAP_HOUSE_ICON_MEDIA, MAP_HOUSE_ICON_SIZE, MAP_PLAYER_ICON_MEDIA, MAP_PLAYER_ICON_SIZE,
@@ -1477,6 +1478,9 @@ export function isElementDisplayed(el: HTMLElement | null | undefined): boolean 
   }
   return true;
 }
+
+/** A stat / misc row of the examine window's creature or character page, and what it was last drawn with. */
+interface ExamineListRow { handle: LayoutHandle; label: string; value: string; color: string; labelColor: string | undefined }
 
 export class GameUI {
   private container: HTMLElement;
@@ -4682,6 +4686,8 @@ export class GameUI {
       this.refreshEffectsWindows();
       if (this.vendorVisible) this.renderVendorPanel();
       if (this.tradeVisible) this.renderTradePanel();
+      // Its rows are updated in place, so a font or plate that was missing at the build would stay missing.
+      if (this.socialPanelVisible) this.renderSocialPanel();
       // The barber's colour wheel (chargenWheelImageURL / chargenColorWheelAssets).
       this.barberPanel?.paint();
       for (let i = 0; i < this.itemShortcutSlots.length; i++) this.applyItemShortcutSlot(i);
@@ -18933,7 +18939,7 @@ export class GameUI {
     if (sel === 0 || sel === this.selectedFellowGuid) return;
     if (!this.fellowshipData?.fellows.some(f => f.guid === sel)) return;
     this.selectedFellowGuid = sel;
-    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
+    this.refreshFellowshipPane();
   }
 
   /** A components-list row as the listbox draws it: 0x06005e21, or state 6's 0x06005e22 when selected. */
@@ -24752,6 +24758,7 @@ export class GameUI {
         this.socialPanelHandle.close();
         this.socialPanelHandle = null;
       }
+      this.fellowshipPane = null;
       this.socialPanel = null;
       this.panelsWindowFrameHandle = null;
     }
@@ -24775,7 +24782,7 @@ export class GameUI {
       healthCurrent: cp.health, healthMax: cp.healthMax,
       ...(cp.attributes ? { staminaCurrent: cp.attributes.stamina, staminaMax: cp.attributes.staminaMax, manaCurrent: cp.attributes.mana, manaMax: cp.attributes.manaMax } : {}),
     });
-    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
+    this.refreshFellowshipPane();
     return true;
   }
 
@@ -24801,7 +24808,7 @@ export class GameUI {
     // button (gmIndicatorsUI::ListenToElementMessage @ 004bfa90 →
     // EndCharacterSession). Retail has no fellowship strip indicator;
     // fellowship state lives on the Social panel below.)
-    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
+    this.refreshFellowshipPane();
   }
 
   /**
@@ -24857,7 +24864,7 @@ export class GameUI {
     } else {
       this.fellowshipData.fellows.push(fellow);
     }
-    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
+    this.refreshFellowshipPane();
     if (addedLine) this.addFellowshipChatLine(addedLine);
   }
 
@@ -24865,8 +24872,9 @@ export class GameUI {
   removeFellowshipMember(guid: number): void {
     if (!this.fellowshipData) return;
     this.fellowshipData.fellows = this.fellowshipData.fellows.filter(f => f.guid !== guid);
+    this.fellowAppraisedVitals.delete(guid); // a fellow who rejoins must not show the old ones
     if (this.selectedFellowGuid === guid) this.selectedFellowGuid = null;
-    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
+    this.refreshFellowshipPane();
   }
 
   /**
@@ -28498,6 +28506,14 @@ export class GameUI {
   private readonly scrollKeepContext = new WeakMap<HTMLElement, string>();
 
   private renderSocialPanelFresh(): void {
+    this.fellowshipPane = null;
+    const missEpoch = datMissEpoch();
+    this.buildSocialPanel();
+    // Built with a streamed file missing (a layout, a font, a texture): built again when it lands (onStreamedFilesArrived).
+    if (!noDatMissSince(missEpoch)) this.noteIconMiss();
+  }
+
+  private buildSocialPanel(): void {
     if (this.socialPanelHandle) {
       this.socialPanelHandle.close();
       this.socialPanelHandle = null;
@@ -28905,7 +28921,7 @@ export class GameUI {
       onClick();
     });
     paint();
-    return { setEnabled: (on: boolean): void => { enabled = on; paint(); } };
+    return { setEnabled: (on: boolean): void => { if (on !== enabled) { enabled = on; paint(); } } };
   }
 
   /** CORE.5.c.d — retail Send Tell (gmFriendsUI @ 0048d520 →
@@ -29464,8 +29480,7 @@ export class GameUI {
     this.setDatLabel(inFrame, 0x10000278, getString(8506652) ?? 'LVL/XP%', { justify: 'far', margin: 2 });
 
     const isLeader = data.selfGuid != null && data.leaderGuid === data.selfGuid;
-    const selected = data.fellows.find(f => f.guid === this.selectedFellowGuid) ?? null;
-    const selectedIsSelf = !!selected && data.selfGuid != null && selected.guid === data.selfGuid;
+    const rows: FellowRow[] = [];
 
     const list = this.datChild(inFrame, 0x10000279);
     if (list) {
@@ -29483,104 +29498,25 @@ export class GameUI {
       // @ 0048eb20 / UpdateFellowVitals @ 0048ed60), no colour override.
       const ROW = 0x10000281;
       const rowRef = (...path: number[]): string => descRef(0x21000030, ROW, ...path);
-      const stripTex = this.getTexURL(this.datImageMedia(rowRef(0x10000282), undefined, 0x06001450));
-      const stripSelTex = this.getTexURL(this.datImageMedia(rowRef(0x10000282), UIState.Selected, 0x06001451));
-      // One 93x16 DAT vitals bar (empty media under a pct-clipped fill,
-      // centred Cur/Max — UpdateFellowVitals sets p105 fraction 0x69 on the
-      // bar and the ID_Fellowship_Fellow*Status text on its inner element).
-      const vitalsBar = (cur: number, max: number, fillTex: number, emptyTex: number, barId: number, textId: number, token: string): HTMLElement => {
-        const pct = max > 0 ? Math.max(0, Math.min(1, cur / max)) : 0;
-        const bar = document.createElement('div');
-        const eUrl = this.getTexURL(emptyTex);
-        Object.assign(bar.style, {
-          position: 'relative', width: '93px', height: '16px', overflow: 'hidden', flexShrink: '0',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          ...(eUrl ? { backgroundImage: `url(${eUrl})`, backgroundSize: '100% 100%' } : { background: 'rgba(20,20,20,0.8)' }),
-        });
-        const fill = document.createElement('div');
-        const fUrl = this.getTexURL(fillTex);
-        Object.assign(fill.style, {
-          position: 'absolute', left: '0', top: '0', height: '100%', width: `${pct * 100}%`, overflow: 'hidden',
-          ...(fUrl ? { backgroundImage: `url(${fUrl})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } : { background: AC_COLORS.onlineGreen }),
-        });
-        bar.appendChild(fill);
+      const deps: FellowRowDeps = {
+        text: (text, ...path) => this.renderDatTextOr(text, rowRef(...path), undefined, AC_COLORS.white),
+        texUrl: (did) => this.getTexURL(did),
+        stripMedia: {
+          normal: this.datImageMedia(rowRef(0x10000282), undefined, 0x06001450),
+          selected: this.datImageMedia(rowRef(0x10000282), UIState.Selected, 0x06001451),
+        },
         // ID_Fellowship_Fellow{Health,Stamina,Mana}Status: CUR "/" MAX.
-        const label = this.renderDatTextOr(fillDatParts(getStringParts(acStringHash(token)), [String(cur), String(max)], ['', '/', '']), rowRef(barId, textId), undefined, AC_COLORS.white);
-        Object.assign(label.style, { position: 'relative', zIndex: '1' });
-        bar.appendChild(label);
-        return bar;
+        statusText: (token, cur, max) => fillDatParts(getStringParts(acStringHash(token)), [String(cur), String(max)], ['', '/', '']),
+        colors: { meterEmpty: 'rgba(20,20,20,0.8)', meterFill: AC_COLORS.onlineGreen, strip: 'rgba(20,28,55,0.8)', stripSelected: goldAlpha(0.25) },
       };
       for (const f of data.fellows) {
-        const row = document.createElement('div');
-        row.className = this.selectedFellowGuid === f.guid ? 'fellow-row selected' : 'fellow-row';
-        row.dataset.fellowName = f.name;
-        // The 1999 one-click modes pass a press here through (WorldTargetMode oneClickPressRoute).
-        row.dataset.fellowGuid = String(f.guid);
-        Object.assign(row.style, { height: '32px', flexShrink: '0', cursor: 'pointer' });
-        // Line 1 — navy name strip (state-6 art when the row is selected).
-        const strip = document.createElement('div');
-        const stripBg = this.selectedFellowGuid === f.guid ? stripSelTex : stripTex;
-        Object.assign(strip.style, {
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-          height: '16px', padding: '0 2px', boxSizing: 'border-box',
-          ...(stripBg
-            ? { backgroundImage: `url(${stripBg})`, backgroundSize: '100% 100%' }
-            : { background: this.selectedFellowGuid === f.guid ? goldAlpha(0.25) : 'rgba(20,28,55,0.8)' }),
-        });
-        // All names in the same light color — retail's row format string
-        // (ID_Fellowship_FellowName) has no leader distinction, and the
-        // fellowship-panel-2.jpg rows are uniformly white (the old
-        // leader-gold was invented; leader identity still gates the
-        // context-menu verbs below).
-        strip.appendChild(this.renderDatTextOr(f.name, rowRef(0x10000282, 0x10000283), undefined, AC_COLORS.white));
-        // gmFellowshipUI::UpdateFellowStats @ 0048eb20 always formats
-        // ID_Fellowship_FellowStats ("LEVEL/EXPERIENCE%"): the share is
-        // computed client-side from levels (ACE zeroes the wire's
-        // cpCached/lumCached) and stays 0 when the fellowship shares no XP.
-        // BUG.ac1999-eor-ui — what the roster does not carry is not shown: a
-        // roster without the share flags (the 1999 Fellowship) gives the level
-        // alone, one without vitals (the 1999 Fellow) no bars, not 0% and 0/0.
-        const sharesKnown = data.shareXP !== undefined && data.evenShare !== undefined;
-        const xpPercent = sharesKnown ? getFellowshipXpShareDisplayPercent(
-          f.level, data.fellows.map(x => x.level), data.shareXP!, data.evenShare!, this.levelXpTable,
-        ) : 0;
-        const lvlXpLabel = sharesKnown
-          ? fillDatParts(getStringParts(acStringHash('ID_Fellowship_FellowStats')), [String(f.level), String(xpPercent)], ['', '/', '%'])
-          : String(f.level);
-        strip.appendChild(this.renderDatTextOr(lvlXpLabel, rowRef(0x10000282, 0x10000284), undefined, AC_COLORS.white));
-        row.appendChild(strip);
-        // Line 2 — three 93x16 vitals bars (health / stamina / mana), each only when carried.
-        // SWEEP1999.character (S2) — a roster without vitals (the 1999 Fellow) shows the selected
-        // fellow's from an appraisal, as the 1999 FellowVitalsRegion did (fellowAppraisedVitals).
-        const v = f.healthMax === undefined && this.selectedFellowGuid === f.guid ? this.fellowAppraisedVitals.get(f.guid) : undefined;
-        const vit = v ?? f;
-        const bars = document.createElement('div');
-        Object.assign(bars.style, { display: 'flex', height: '16px' });
-        if (vit.healthMax !== undefined) bars.appendChild(vitalsBar(vit.healthCurrent ?? 0, vit.healthMax, 0x0600251c, 0x0600251d, 0x10000285, 0x10000286, 'ID_Fellowship_FellowHealthStatus'));
-        if (vit.staminaMax !== undefined) bars.appendChild(vitalsBar(vit.staminaCurrent ?? 0, vit.staminaMax, 0x06002520, 0x06002521, 0x10000287, 0x10000288, 'ID_Fellowship_FellowStaminaStatus'));
-        if (vit.manaMax !== undefined) bars.appendChild(vitalsBar(vit.manaCurrent ?? 0, vit.manaMax, 0x0600251e, 0x0600251f, 0x10000289, 0x1000028a, 'ID_Fellowship_FellowManaStatus'));
-        bars.dataset.fellowVitals = String(bars.childElementCount);
-        row.appendChild(bars);
-        // gmFellowshipUI::ListenToElementMessage @ 004901c0 case 4/0x43: an
-        // armed target mode runs on the fellow (ExecuteTargetModeForItem);
-        // otherwise the row selects and SetSelectedObject(fellow) makes them
-        // the global selection (the toolbar strip, health query, radar box).
-        row.addEventListener('click', () => {
-          // 1999 (0x00533e50): under the recruit / dismiss mode the row takes the 'd' press, no selection.
-          if (this.callbacks.onFellowRowTargetClick?.(f.guid)) return;
-          if (this.itemListTargetedClick(f.guid)) return;
-          this.selectedFellowGuid = f.guid;
-          this.fellowSelectionSyncedGuid = f.guid;
-          this.onSelectObject?.(f.guid);
-          // S2 — the 1999 FellowPanel asks for the selected fellow's appraisal (0x005370f0 →
-          // FellowPanel_RequestAppraisalIfNeeded) when the roster carries no vitals.
-          if (f.healthMax === undefined) this.callbacks.onAppraiseFellow?.(f.guid);
-          this.renderSocialPanel();
-        });
+        const row = new FellowRow(deps, f.guid);
+        row.el.addEventListener('click', () => this.onFellowRowClick(f.guid));
         // RECON.dom-chrome-sweep — no right-click menu: 0x10000283's p72 is
         // its tooltip layout (0x21000041), and gmFellowshipUI has no context
         // menu; leadership / dismiss are the pane's own buttons (UpdateButtons).
-        list.appendChild(row);
+        list.appendChild(row.el);
+        rows.push(row);
       }
       // The list's own scrollbar 0x1000027a, live: its desc overrides p121
       // hideDisabled = false, so the gold caps, chain and the parked
@@ -29619,9 +29555,6 @@ export class GameUI {
       fellowSteps(disbandFellowship());
     });
     quitBtn?.setEnabled(true);
-    leaderBtn?.setEnabled(isLeader && !!selected && !selectedIsSelf);
-    // The 1999 leader's Dismiss needs no selection: the click after it picks the fellow (the panel state @ 0x00535c30, leader).
-    dismissBtn?.setEnabled(isLeader && (fellowshipText.targetMode ? true : !!selected && !selectedIsSelf));
     openBtn?.setEnabled(isLeader);
     disbandBtn?.setEnabled(isLeader);
     recruitBtn?.setEnabled((isLeader || data.open) && data.fellows.length < 9);
@@ -29633,6 +29566,100 @@ export class GameUI {
         if (node) node.style.display = 'none';
       }
     }
+    this.fellowshipPane = {
+      inFrame, rows, structure: GameUI.fellowshipStructure(data),
+      syncSelectionButtons: () => {
+        const sel = this.selectedFellowGuid;
+        const other = sel !== null && sel !== data.selfGuid && rows.some((r) => r.guid === sel);
+        leaderBtn?.setEnabled(isLeader && other);
+        // The 1999 leader's Dismiss needs no selection: the click after it picks the fellow (the panel state @ 0x00535c30, leader).
+        dismissBtn?.setEnabled(isLeader && (!!fellowshipText.targetMode || other));
+      },
+    };
+    this.syncFellowshipPane();
+  }
+
+  /**
+   * The built in-fellowship pane (null while another tab, the empty state or no panel shows). `structure` is
+   * everything it draws outside the rows' values and the selection: while that is unchanged, updates go in place.
+   */
+  private fellowshipPane: { inFrame: HTMLElement; rows: FellowRow[]; structure: string; syncSelectionButtons: () => void } | null = null;
+
+  /** Who is in the fellowship, in order, and what gates its buttons and header. */
+  private static fellowshipStructure(d: NonNullable<GameUI['fellowshipData']>): string {
+    return JSON.stringify([d.fellowshipName, d.leaderGuid, d.selfGuid ?? null, d.open, d.fellows.map((f) => f.guid)]);
+  }
+
+  /**
+   * The fellowship data, a fellow's appraisal or the selected fellow changed: bring the shown pane up to date. Every
+   * such change comes through here. As gmFellowshipUI::FellowUpdated @ 0048fcd0, a fellow's new vitals or stats go on
+   * the row it has (UpdateFellowVitals @ 0048ed60, UpdateFellowStats @ 0048eb20); the pane is built again (Update
+   * @ 0048f440) only when its structure changed. BUG.fellow-update-rebuilds-social-panel: each update rebuilt the
+   * whole panel, and ACE sends one per fellow per tick of vitals change while the pane shows.
+   */
+  private refreshFellowshipPane(): void {
+    if (!this.socialPanelVisible || this.socialTab !== 'fellowship') return;
+    const { fellowshipData: data, fellowshipPane: pane } = this;
+    if (data && pane?.inFrame.isConnected && pane.structure === GameUI.fellowshipStructure(data)) this.syncFellowshipPane();
+    else this.renderSocialPanel();
+  }
+
+  /**
+   * Put the current values on the built pane's rows and its selection's buttons: the build's last step and the whole of
+   * an in-place update. All rows, since one fellow's level moves everyone's XP share; a row whose values are the drawn
+   * ones touches nothing (FellowshipRows.ts).
+   */
+  private syncFellowshipPane(): void {
+    const { fellowshipData: data, fellowshipPane: pane } = this;
+    if (!data || !pane) return;
+    // gmFellowshipUI::UpdateFellowStats @ 0048eb20 always formats
+    // ID_Fellowship_FellowStats ("LEVEL/EXPERIENCE%"): the share is
+    // computed client-side from levels (ACE zeroes the wire's
+    // cpCached/lumCached) and stays 0 when the fellowship shares no XP.
+    // BUG.ac1999-eor-ui — what the roster does not carry is not shown: a
+    // roster without the share flags (the 1999 Fellowship) gives the level
+    // alone, one without vitals (the 1999 Fellow) no bars, not 0% and 0/0.
+    const { shareXP, evenShare } = data;
+    const levels = data.fellows.map((f) => f.level);
+    const stats = (level: number): string => shareXP === undefined || evenShare === undefined
+      ? String(level)
+      : fillDatParts(getStringParts(acStringHash('ID_Fellowship_FellowStats')),
+        [String(level), String(getFellowshipXpShareDisplayPercent(level, levels, shareXP, evenShare, this.levelXpTable))], ['', '/', '%']);
+    const vital = (cur: number | undefined, max: number | undefined): { cur: number; max: number } | null =>
+      max === undefined ? null : { cur: cur ?? 0, max };
+    data.fellows.forEach((f, i) => {
+      const selected = this.selectedFellowGuid === f.guid;
+      // SWEEP1999.character (S2) — a roster without vitals (the 1999 Fellow) shows the selected
+      // fellow's from an appraisal, as the 1999 FellowVitalsRegion did (fellowAppraisedVitals).
+      const v = (f.healthMax === undefined && selected ? this.fellowAppraisedVitals.get(f.guid) : undefined) ?? f;
+      pane.rows[i]?.apply({
+        // All names in the same light color — retail's row format string
+        // (ID_Fellowship_FellowName) has no leader distinction, and the
+        // fellowship-panel-2.jpg rows are uniformly white.
+        name: f.name, stats: stats(f.level), selected,
+        vitals: [vital(v.healthCurrent, v.healthMax), vital(v.staminaCurrent, v.staminaMax), vital(v.manaCurrent, v.manaMax)],
+      });
+    });
+    pane.syncSelectionButtons();
+  }
+
+  /**
+   * gmFellowshipUI::ListenToElementMessage @ 004901c0 case 4/0x43: an armed target mode runs on the fellow
+   * (ExecuteTargetModeForItem); otherwise the row selects and SetSelectedObject(fellow) makes them the global
+   * selection (the toolbar strip, health query, radar box).
+   */
+  private onFellowRowClick(guid: number): void {
+    // 1999 (0x00533e50): under the recruit / dismiss mode the row takes the 'd' press, no selection.
+    if (this.callbacks.onFellowRowTargetClick?.(guid)) return;
+    if (this.itemListTargetedClick(guid)) return;
+    this.selectedFellowGuid = guid;
+    this.fellowSelectionSyncedGuid = guid;
+    this.onSelectObject?.(guid);
+    // S2 — the 1999 FellowPanel asks for the selected fellow's appraisal (0x005370f0 →
+    // FellowPanel_RequestAppraisalIfNeeded) when the roster carries no vitals.
+    const fellow = this.fellowshipData?.fellows.find((f) => f.guid === guid);
+    if (fellow && fellow.healthMax === undefined) this.callbacks.onAppraiseFellow?.(guid);
+    this.refreshFellowshipPane();
   }
 
   /**
@@ -37586,6 +37613,9 @@ export class GameUI {
     }
   }
 
+  /** The rows each list of the open creature / character page was built with (fillExamineCreaturePage). */
+  private readonly examineListRows = new WeakMap<HTMLElement, ExamineListRow[]>();
+
   /** The creature / character page (0x10000140). */
   private fillExamineCreaturePage(handle: LayoutHandle, page: CreaturePageModel | CharacterPageModel, previewMesh: THREE.Group | null): void {
     const C = CREATURE_EXAMINE_ELEMENTS;
@@ -37621,6 +37651,19 @@ export class GameUI {
     const fillList = (listId: number, templateLayout: number, templateId: number, rows: Array<{ label: string; value: string; color: string }>, labelColor: (i: number) => string | undefined): void => {
       const listEl = handle.elements.get(listId);
       if (!listEl) return;
+      // The 0.75 s re-appraisal refills these: while the list keeps its rows, only the texts that differ are drawn.
+      const built = this.examineListRows.get(listEl);
+      if (built && built.length === rows.length && built.every((b, i) => b.labelColor === labelColor(i))) {
+        rows.forEach((row, i) => {
+          const b = built[i];
+          if (b.label !== row.label) b.handle.setText(C.rowLabel, row.label, b.labelColor);
+          if (b.value !== row.value || b.color !== row.color) b.handle.setText(C.rowValue, row.value, row.color);
+          Object.assign(b, { label: row.label, value: row.value, color: row.color });
+        });
+        return;
+      }
+      const missEpoch = datMissEpoch();
+      const made: ExamineListRow[] = [];
       listEl.replaceChildren();
       rows.forEach((row, i) => {
         const host = document.createElement('div');
@@ -37630,7 +37673,11 @@ export class GameUI {
         if (!rowHandle) return;
         rowHandle.setText(C.rowLabel, row.label, labelColor(i));
         rowHandle.setText(C.rowValue, row.value, row.color);
+        made.push({ handle: rowHandle, label: row.label, value: row.value, color: row.color, labelColor: labelColor(i) });
       });
+      // Rows drawn with a streamed file missing are built again by the next refill.
+      if (noDatMissSince(missEpoch)) this.examineListRows.set(listEl, made);
+      else this.examineListRows.delete(listEl);
     };
     fillList(C.statList, EXAMINATION_WINDOW.layout, C.statRowTemplate,
       page.stats.map((r) => ({ label: r.label, value: r.value, color: GameUI.argbCss(STAT_VALUE_COLORS[r.color]) })),

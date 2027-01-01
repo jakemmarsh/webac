@@ -213,6 +213,8 @@ export interface Landing extends NavPoint {
 
 /** The flight's time step: one physics quantum of the client at 60 frames a second (main.ts's usual frame). */
 const FLIGHT_DT = 1 / 60;
+/** Quanta of a flight between two looks at the planner's budget. */
+const FLIGHT_SHARE = 8;
 
 /** A flight body from a kit's point hooks (no host navFlight): airStep, floor, ceiling, the coast moved by airStep from the feet. */
 function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling'>): FlightBody {
@@ -251,6 +253,26 @@ function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling'>): F
  * it comes to rest, or null when it never does within `maxSeconds` or falls more than `maxFall` metres.
  */
 export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
+  return runOut(flightSteps(kit, from, vx, vy, vz, opts));
+}
+
+/** Go on with a planning generator for about `budgetMs`: its answer once it ends, else null. */
+export function runFor<T>(steps: Generator<void, T, void>, budgetMs: number, now: () => number): { value: T } | null {
+  const t0 = now();
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s;
+    if (now() - t0 > budgetMs) return null;
+  }
+}
+
+/** A planning generator's answer, all of it now. */
+export function runOut<T>(steps: Generator<void, T, void>): T {
+  for (;;) { const s = steps.next(); if (s.done) return s.value; }
+}
+
+/** simulateFlight, yielding every FLIGHT_SHARE quanta: one flight can take longer than a frame's share of planning. */
+function* flightSteps(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Generator<void, Landing | null, void> {
   const maxT = opts.maxSeconds ?? 6;
   const maxFall = opts.maxFall ?? 60;
   const flight = kit.flight ? kit.flight() : pointFlightBody(kit);
@@ -262,7 +284,8 @@ export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling
   };
   let lastGround = from.z;
   let touch: NavPoint | null = null, touchT = 0, worst = 0;
-  while (t < maxT) {
+  for (let n = 1; t < maxT; n++) {
+    if (n % FLIGHT_SHARE === 0) yield;
     const px = x, py = y;
     t += dt;
     if (body.airborne) {
@@ -341,18 +364,27 @@ const POWER_SLOP = 0.05;
  * `maxDamage` and a slightly shorter or longer charge lands on the same floor. At most `max`.
  */
 /** `accept`: a leg the caller may take, to `to` from `via` (the take-off, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on. */
-export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean }): JumpSpec[] {
+export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: JumpChoice): JumpSpec[] {
+  return runOut(jumpOptionSteps(kit, from, dir, opts));
+}
+
+export interface JumpChoice { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean }
+
+/** jumpOptions, yielding along and after every flight (the walk's search shares frames with rendering). */
+export function* jumpOptionSteps(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: JumpChoice): Generator<void, JumpSpec[], void> {
   const out: JumpSpec[] = [];
   const max = opts.max ?? 3;
   const minDistance = opts.minDistance ?? 0.6;
   const n = Math.hypot(dir.x, dir.y) || 1;
   const u = { x: dir.x / n, y: dir.y / n };
-  const fly = (power: number, walk: boolean, shift = 0): Landing | null => {
+  const fly = function* (power: number, walk: boolean, shift = 0): Generator<void, Landing | null, void> {
     const l = kit.launch(power, walk);
     // A take-off shifted along the jump only as far as the body gets there (never into the wall it stands against).
     const moved = shift ? kit.airStep({ x: from.x, y: from.y, z: from.z + 0.05 }, u.x * shift, u.y * shift) : from;
     const at = { x: moved.x, y: moved.y, z: from.z };
-    return simulateFlight(kit, at, u.x * l.forward, u.y * l.forward, l.up);
+    const to = yield* flightSteps(kit, at, u.x * l.forward, u.y * l.forward, l.up);
+    yield;
+    return to;
   };
   const ruledOut = (to: Landing | null): boolean =>
     // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
@@ -363,11 +395,13 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
   for (const walk of [true, false]) {
     let full: Landing | null | undefined;
     for (const power of POWERS) {
-      const to = fly(power, walk);
+      let to: Landing | null;
+      // (Flown already, to compare with: counted again, not flown again.)
+      if (power === 1 && full !== undefined) { kit.launch(power, walk); to = full; } else to = yield* fly(power, walk);
       if (ruledOut(to) || !to) {
         // A battlement's or a parapet's top stops every charge alike: when a full one ends where this one did, so do those
         // between (Fort Tethana's tower roof spent 28 flights a step of its edge on one lip, two thirds of a search's).
-        if (to && full === undefined) full = fly(1, walk);
+        if (to && full === undefined) full = yield* fly(1, walk);
         if (to && full && Math.hypot(full.x - to.x, full.y - to.y) < 0.5 && Math.abs(full.z - to.z) < 0.5 && ruledOut(full)) break;
         continue;
       }
@@ -375,10 +409,13 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
       if (out.some((o) => Math.hypot(o.to.x - to.x, o.to.y - to.y) < 1 && Math.abs(o.to.z - to.z) < 0.5)) continue;
       // ...and when the body takes off a little short of or past the planned spot (the walk stops within a step of it).
       const tries: Array<[number, number]> = [[power - POWER_SLOP, 0], [power + POWER_SLOP, 0], [power, -TAKEOFF_SLOP_M], [power, TAKEOFF_SLOP_M]];
-      const steady = tries.filter(([p]) => p > 0 && p <= 1).every(([p, shift]) => {
-        const o = fly(p, walk, shift);
-        return !!o && Math.abs(o.z - to.z) < 0.5 && Math.hypot(o.x - to.x, o.y - to.y) < 1.5 && expectedFallDamage(o.vz, kit.fall) <= opts.maxDamage;
-      });
+      let steady = true;
+      for (const [p, shift] of tries) {
+        if (!(p > 0 && p <= 1)) continue;
+        const o: Landing | null = yield* fly(p, walk, shift);
+        steady = !!o && Math.abs(o.z - to.z) < 0.5 && Math.hypot(o.x - to.x, o.y - to.y) < 1.5 && expectedFallDamage(o.vz, kit.fall) <= opts.maxDamage;
+        if (!steady) break;
+      }
       if (!steady) continue;
       out.push({ from, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk, flight: to.t, settle: to.settle, touch: to.touch, damage });
       if (out.length >= max) return out;
@@ -392,6 +429,11 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
  * is nearest the planned one, on its floor. Null when none lands there (re-plan).
  */
 export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamage: number): JumpSpec | null {
+  return runOut(reaimSteps(kit, here, plan, maxDamage));
+}
+
+/** reaimJump, yielding along and after each of its 35 flights. */
+export function* reaimSteps(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamage: number): Generator<void, JumpSpec | null, void> {
   const dir = { x: plan.to.x - here.x, y: plan.to.y - here.y };
   const d = Math.hypot(dir.x, dir.y);
   if (d < 0.1) return null;
@@ -400,7 +442,8 @@ export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamag
   const found: Array<{ spec: JumpSpec; err: number } | null> = [];
   for (let power = 0.15; power <= 1.0001; power += STEP) {
     const l = kit.launch(power, plan.walk);
-    const to = simulateFlight(kit, here, u.x * l.forward, u.y * l.forward, l.up);
+    const to: Landing | null = yield* flightSteps(kit, here, u.x * l.forward, u.y * l.forward, l.up);
+    yield;
     const err = to ? Math.hypot(to.x - plan.to.x, to.y - plan.to.y) : Infinity;
     if (!to || err >= 1.5 || Math.abs(to.z - plan.to.z) > 0.5 || expectedFallDamage(to.vz, kit.fall) > maxDamage || !stableLanding(kit, to) || !touchdownOnFloor(kit, to)) { found.push(null); continue; }
     found.push({ err, spec: { from: here, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk: plan.walk, flight: to.t, settle: to.settle, touch: to.touch, damage: expectedFallDamage(to.vz, kit.fall) } });

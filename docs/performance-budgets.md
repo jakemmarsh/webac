@@ -200,7 +200,8 @@ cover) compiled programs that were never used: it compiled the cover-time
 count. Fix: `DatLightBudget` `fixedLightCount` pads with zero-intensity
 fillers to ONE total (47 pool slots + 8 external headroom, external lights
 counted every update), so the lit variant never changes. Then
-`scene/RendererWarmup` (cover-time textures + compileAsync + 1×1 sweep; during
+`scene/RendererWarmup` (cover-time compileAsync + textures, 8 MiB a frame at most
+(`WARM_UPLOAD_BYTES`, OBS.gtx960-context-lost) + 1×1 sweep; during
 play, new subtrees get compileAsync + a 1×1 unlit geometry-upload draw) sticks.
 
 **Programs no scene holds at cover time (PERF.cellobject-prewarm, 2026-12-13).**

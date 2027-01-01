@@ -43,6 +43,11 @@ function steadyClock(): () => void {
   return () => spy.mockRestore();
 }
 
+/** The frames between two ticks at 60 a second, as main.ts's frameStep: a walk standing to plan plans on. */
+function frames(api: AgentApi, tickMs: number): void {
+  for (let i = 1; i < Math.round(tickMs * 0.06); i++) api.planOn(1000 / 60);
+}
+
 /**
  * The body moves by its animation sequence (player/LocalSequenceStep): one run-cycle frame's root offset, 4 m/s over 30
  * frames a second, at a time, and the run rate plays them faster. At 60 Hz a 4 m/s run is 0, 0.133, 0, 0.133 m a frame.
@@ -254,6 +259,10 @@ export class DungeonHost extends FakeHost {
       return got;
     };
   }
+  get navProbeSteps(): AgentHost['navProbeSteps'] {
+    const { steps } = this.nav.probe;
+    return steps && ((from, to, stride) => steps(from, to, stride));
+  }
   override get navFloor(): AgentHost['navFloor'] { return (x, y, z) => this.nav.kit.floor(x, y, z); }
   override get navAirStep(): AgentHost['navAirStep'] { return (f, dx, dy) => this.nav.kit.airStep(f, dx, dy); }
   override get navCeiling(): AgentHost['navCeiling'] { return (x, y, a, b) => this.nav.kit.ceiling?.(x, y, a, b) ?? null; }
@@ -384,6 +393,7 @@ export class DungeonHost extends FakeHost {
         this.t += tick;
         vi.advanceTimersByTime(tick);
         this.physics(tick);
+        frames(api, tick);
         api.tick();
         await Promise.resolve();
       }
@@ -416,6 +426,7 @@ export class DungeonHost extends FakeHost {
         this.t += 100;
         vi.advanceTimersByTime(100);
         this.physics(100);
+        frames(api, 100);
         api.tick();
         await Promise.resolve();
         await Promise.resolve();
@@ -446,6 +457,7 @@ export class DungeonHost extends FakeHost {
         this.t += 100;
         vi.advanceTimersByTime(100);
         this.physics(100);
+        frames(api, 100);
         api.tick();
         await Promise.resolve();
       }

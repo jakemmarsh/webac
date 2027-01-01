@@ -17,14 +17,16 @@ import { SetupModel } from '../../packages/dat-parser/src/file-types/SetupModel.
 import { airGlide, airRise, stepPlayerMovement, type MovementServices } from '../../packages/renderer/src/player/OutdoorMovement.js';
 import { flyBody } from '../../packages/renderer/src/player/BodyQuantum.js';
 import type { QuantumState } from '../../packages/renderer/src/player/RetailQuantum.js';
-import { probeWalk } from '../../packages/renderer/src/agent/probeWalk.js';
+import { probeWalkSteps } from '../../packages/renderer/src/agent/probeWalk.js';
 import type { NavPoint, NavProbe } from '../../packages/renderer/src/agent/navPlanner.js';
-import type { FlightBody, JumpKit } from '../../packages/renderer/src/agent/jumpPlan.js';
+import { runOut, type FlightBody, type JumpKit } from '../../packages/renderer/src/agent/jumpPlan.js';
 import { floorSearchFromY, interiorGroundY, outdoorGroundY, traceGroundAlongPath, type OutdoorGroundSources } from '../../packages/renderer/src/world/outdoorGround.js';
 import { DAT_PATHS, dataPath, openDat } from './dat.js';
 
 export interface DungeonNav {
   col: import('../../packages/renderer/src/world/DungeonCollision.js').DungeonCollision;
+  /** main.ts agentNav's `fixtures`: what the server placed (doors), put in for each step of a probe or a flight. None unless a test sets it. */
+  server: { obstacles: import('../../packages/renderer/src/player/OutdoorMovement.js').MovementCreatureObstacles | null };
   probe: NavProbe;
   kit: JumpKit;
   stepDown: number;
@@ -180,9 +182,10 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     ...groundSources,
     floorHeight: (x, z, fromY, maxDrop, bodyFeetY) => col.getBodyFloorHeight(x, z, fromY, stepDown, maxDrop, bodyFeetY),
   };
+  const server: DungeonNav['server'] = { obstacles: null };
   const services = (): MovementServices => ({
     dungeonCollision: surface ? null : col, outdoorCollision: col,
-    terrain, water, creatureObstacles: null, defaultPlayerRadius: col.playerRadius,
+    terrain, water, creatureObstacles: server.obstacles, defaultPlayerRadius: col.playerRadius,
     edgeSlide: true, stepDownHeight: stepDown, slide: { slidingNormal: null },
     dungeonGroundAt: (x, z, fromY) => col.getFloorHeight(x, z, fromY, Infinity) ?? groundAt(fromY),
     ...(surface ? { groundAt: (x: number, z: number, fromY: number) => outdoorGroundY(groundSources, x, z, fromY), landReachable: (x: number, z: number, footY: number) => col.reachesLandCells(x, z, footY) } : {}),
@@ -201,10 +204,11 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
       }, px, py, x, y, fromY, col.transitionSphereRadius, feet);
   };
   // main.ts navProbe: the shipped probeWalk over this harness's collision and ground.
-  const probe: NavProbe = (from, to, stride) => {
+  const probe: NavProbe = (from, to, stride) => runOut(probe.steps!(from, to, stride));
+  probe.steps = function* (from, to, stride) {
     const stepLen = stride ?? PROBE_STEP_M;
     const sv = services();
-    const { x, z, floorY } = probeWalk({
+    const { x, z, floorY } = yield* probeWalkSteps({
       step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement({ x: px, z: pz, floorY: feet, inDungeon, airborne: false, slideVelocity: null }, dx, dz, dt, { ...sv, quantum }),
       // The frame's own ground (bodyGroundY), as the body that walks the probe's way will have it.
       ground: frameGround,
@@ -257,5 +261,5 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     const g = frameGround(from.x, from.y, r.x, r.z, from.z);
     return { x: r.x, y: r.z, z: g ?? from.z };
   };
-  return { col, probe, kit, stepDown, stepBody, runSpeed, town: !!opts.world, surface };
+  return { col, server, probe, kit, stepDown, stepBody, runSpeed, town: !!opts.world, surface };
 }

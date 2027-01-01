@@ -18,8 +18,7 @@ const FLOOR_SPAN_M = 3;
 const STOP_SHORT_M = 0.05;
 
 export function avoidDisks(probe: NavProbe, disks: () => AvoidDisk[]): NavProbe {
-  return (from, to, stride, through) => {
-    const got = probe(from, to, stride, through);
+  const stopped = (from: NavPoint, got: NavPoint | null): NavPoint | null => {
     if (!got) return got;
     const dx = got.x - from.x;
     const dy = got.y - from.y;
@@ -51,6 +50,10 @@ export function avoidDisks(probe: NavProbe, disks: () => AvoidDisk[]): NavProbe 
     const p: NavPoint = { x: from.x + dx * t, y: from.y + dy * t, z: from.z + (got.z - from.z) * t };
     return p;
   };
+  const avoiding: NavProbe = (from, to, stride, through) => stopped(from, probe(from, to, stride, through));
+  const { steps } = probe;
+  if (steps) avoiding.steps = function* (from, to, stride, through) { return stopped(from, yield* steps(from, to, stride, through)); };
+  return avoiding;
 }
 
 /** How far ahead of the body (along its heading) a portal's disk slows the run to a walk. */

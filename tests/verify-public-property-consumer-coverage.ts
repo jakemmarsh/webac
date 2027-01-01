@@ -52,7 +52,8 @@ describe('Public property update consumers (FAITHFUL.277)', () => {
       // Per FAITHFUL.196 + .277 convention every Public diagnostic line
       // includes `guid=` so log scrapes can attribute the change to a
       // specific world object.
-      expect(m![0]).toMatch(/console\.log/);
+      // crowdLog: printed by the dev server only (a crowd sends hundreds of these a second).
+      expect(m![0]).toMatch(/crowdLog\(/);
       expect(m![0]).toMatch(/guid=/);
     });
   }

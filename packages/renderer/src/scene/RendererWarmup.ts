@@ -12,14 +12,15 @@
  * portal-space overlay (GameUI.showPortalSpace, an
  * opaque full-screen layer over the world canvas) still hides the world:
  *
- *   1. renderer.initTexture for every texture any material in the scene
- *      references (covers degrade / LOD meshes that are not drawn yet);
- *   2. renderer.compileAsync(scene, camera) — every material's program, with
+ *   1. renderer.compileAsync(scene, camera) — every material's program, with
  *      KHR_parallel_shader_compile doing the links off the main thread where
  *      the driver has it;
- *   3. one tiny-scissor render per frame from the camera's own position at
- *      WARM_HEADINGS yaw headings (plus one looking down), with a wide warm
- *      frustum, so every mesh in the loaded ring gets its geometry uploaded
+ *   2. renderer.initTexture for every texture any material in the scene
+ *      references (covers degrade / LOD meshes that are not drawn yet), a
+ *      bounded amount a frame (below) while the links run;
+ *   3. once both are done, one tiny-scissor render per frame from the
+ *      camera's own position at WARM_HEADINGS yaw headings (plus one looking
+ *      down), with a wide warm frustum, so every mesh in the loaded ring gets its geometry uploaded
  *      and each program's first-use bookkeeping done.
  *
  * Nothing visible changes: the scene graph, camera, and materials are never
@@ -65,6 +66,18 @@
  * cost lands in that frame and not in a later draw. A frame stops after
  * WARM_SLICE_BUDGET_MS; the tunnel draws between frames.
  *
+ * OBS.gtx960-context-lost (2027-01-01): with the extension the textures were
+ * all uploaded in the frame that started the compiles. Production: a GTX 960
+ * (D3D11) lost the GPU 1.4-5.9 s after a teleport, three times, with 278-1131
+ * textures made in the 2-3 s before; Windows resets a GPU that answers nothing
+ * for 2 s. Not proven to be the cause, but nothing needs that burst, so the
+ * same SlicedWarmJob uploads them there too (textures only; compileAsync has
+ * the programs), at most WARM_SLICE_BUDGET_MS and WARM_UPLOAD_BYTES a frame.
+ * The compile goes first: its links run beside the uploads, and the sweep
+ * waits for both (a sweep draw would upload the rest in one frame). Nothing
+ * holds the tunnel for it (`slicing` stays false): what is left when the
+ * cover ends uploads on its first draw.
+ *
  * The scene at cover time does not hold every program play needs
  * (PERF.cellobject-prewarm): a `cellobject` material exists only once
  * something draws in an env cell, a faded copy only once a part fades, and on
@@ -101,6 +114,8 @@ export interface WarmupRenderer {
   getScissorTest(): boolean;
   setScissorTest(enable: boolean): void;
   readonly extensions: { has(name: string): boolean };
+  /** three.js's per-object GPU state: a texture's `__version` is the version it was last uploaded at. */
+  readonly properties?: { get(object: unknown): unknown };
   /** three.js's live programs (renderer.info.programs); getUniforms() waits for a program's link and reads it. */
   readonly info: { programs: ReadonlyArray<WarmupProgram> | null };
 }
@@ -166,6 +181,18 @@ export const UPLOAD_HALF_EXTENT = 6000;
  */
 export const WARM_SLICE_BUDGET_MS = 8;
 /**
+ * The most texture data (bytes, mip chain included) a parallel-compile cover
+ * warm hands the driver in one frame. initTexture returns before the GPU
+ * process has done the work, so the clock alone bounds nothing. The mean
+ * end-of-retail surface texture is ~200 KB as RGBA with mips (7,221 portal
+ * DAT 0x05 entries), so the 278-1131 new textures of the lost GTX 960 frames
+ * are ~55-220 MB: 7-28 frames, 0.1-0.5 s at 60 fps, inside the 2 s the tunnel
+ * always has left at an arrival (TELEPORT_ANIM_MIN_CONTINUE_TIME).
+ */
+export const WARM_UPLOAD_BYTES = 8 * 1024 * 1024;
+/** What a small texture counts as at least: each is its own allocation in the driver whatever its size. */
+export const WARM_UPLOAD_MIN_TEXTURE_BYTES = 64 * 1024;
+/**
  * The most drawables the play-time warm takes in one frame (whole subtrees; one subtree always): a burst of
  * arrivals (a crowd of creatures, a block's pool families) spreads over frames instead of one long one.
  */
@@ -173,7 +200,41 @@ export const WARM_PLAY_MAX_DRAWABLES = 512;
 /** The most objects in one sliced-warm compile batch (the runs of already-compiled materials between new ones). */
 export const WARM_SLICE_MAX_OBJECTS = 512;
 
-type Phase = 'idle' | 'compiling' | 'slicing' | 'sweeping';
+/**
+ * `uploading` / `compiling`: a parallel-compile cover warm with textures left to upload / only links to wait for.
+ * `slicing`: a sliced one (no KHR_parallel_shader_compile). The bridge's WARM_PHASES holds the same set.
+ */
+export const WARM_PHASES = ['idle', 'uploading', 'compiling', 'slicing', 'sweeping'] as const;
+export type WarmPhase = typeof WARM_PHASES[number];
+
+/** Bytes an upload of `t` hands the driver: its image (or its own mip chain), a third more when the GPU builds the chain. */
+export function textureUploadBytes(t: THREE.Texture): number {
+  const size = (i: { width?: number; height?: number; depth?: number; data?: { byteLength?: number } | null } | null | undefined): number =>
+    i ? i.data?.byteLength ?? (i.width ?? 0) * (i.height ?? 0) * (i.depth ?? 1) * 4 : 0;
+  const mips = t.mipmaps as Array<Parameters<typeof size>[0]> | undefined;
+  let bytes = 0;
+  if (mips && mips.length > 0) for (const m of mips) bytes += size(m);
+  else {
+    const image = t.image as unknown;
+    for (const i of Array.isArray(image) ? image : [image]) bytes += size(i);
+    if (t.generateMipmaps) bytes *= 4 / 3;
+  }
+  return Math.max(WARM_UPLOAD_MIN_TEXTURE_BYTES, bytes);
+}
+
+/** three.js would upload `t` now (WebGLTextures.setTexture2D's own test): uploaded and unchanged costs nothing. */
+function needsUpload(r: WarmupRenderer, t: THREE.Texture): boolean {
+  if (t.version === 0) return false;
+  const uploaded = r.properties?.get(t) as { __version?: number } | undefined;
+  return uploaded?.__version !== t.version;
+}
+
+/**
+ * Textures disposed since a job queued them. Uploading one anyway would leave a GPU texture nobody disposes
+ * again; if something still draws it, that draw uploads it. One shared listener, so a dropped job is not kept alive.
+ */
+const disposedWhileQueued = new WeakSet<THREE.Texture>();
+const noteDisposed = (e: { target: THREE.Texture }): void => { disposedWhileQueued.add(e.target); };
 
 /** Every texture-valued property of a material (map, normalMap, uniforms, ...). */
 function collectMaterialTextures(material: THREE.Material, out: Set<THREE.Texture>): void {
@@ -297,8 +358,10 @@ function attachedTo(o: THREE.Object3D, root: THREE.Object3D): boolean {
 }
 
 /**
- * One sliced warm (no KHR_parallel_shader_compile): a snapshot of a subtree's
- * textures and drawable objects, worked through a frame at a time by step().
+ * One sliced warm: a snapshot of a subtree's textures and drawable objects,
+ * worked through a frame at a time by step(). With `texturesOnly` (the driver
+ * has KHR_parallel_shader_compile, so compileAsync takes the programs) the
+ * objects are not queued.
  */
 export class SlicedWarmJob {
   private readonly textures: THREE.Texture[] = [];
@@ -324,7 +387,10 @@ export class SlicedWarmJob {
     private readonly camera: THREE.Camera,
     /** Every material any job compiled (RendererWarmup.compiledMaterial, for CompileTrace). */
     private readonly everCompiled: WeakSet<THREE.Material> | null = null,
+    private readonly texturesOnly = false,
   ) {
+    // compileAsync has just taken everything the first snapshot holds.
+    if (texturesOnly) subtree.traverse(o => { for (const m of materialsOf(o)) everCompiled?.add(m); });
     this.refresh(subtree);
   }
 
@@ -339,17 +405,21 @@ export class SlicedWarmJob {
     subtree.traverse(obj => {
       if (!isDrawable(obj) || this.queuedObjects.has(obj)) return;
       this.queuedObjects.add(obj);
-      this.objects.push(obj);
-      added++;
-      this.newObjects.push(obj);
-      const kind = uploadKind(obj);
-      if (!this.kindsSeen.has(kind)) { this.kindsSeen.add(kind); this.newKinds.set(kind, obj); }
+      if (!this.texturesOnly) {
+        this.objects.push(obj);
+        added++;
+        this.newObjects.push(obj);
+        const kind = uploadKind(obj);
+        if (!this.kindsSeen.has(kind)) { this.kindsSeen.add(kind); this.newKinds.set(kind, obj); }
+      }
       for (const m of materialsOf(obj)) collectMaterialTextures(m, textures);
     });
     for (const t of textures) {
       // A texture with no image data yet (async DAT decode pending) is left to its first real draw.
       if (t.image == null || this.queuedTextures.has(t)) continue;
       this.queuedTextures.add(t);
+      disposedWhileQueued.delete(t);
+      t.addEventListener('dispose', noteDisposed);
       this.textures.push(t);
       added++;
     }
@@ -373,22 +443,31 @@ export class SlicedWarmJob {
 
   /**
    * Work until `budgetMs` of `clock` has passed, and always at least one
-   * unit: texture uploads, then compile batches. `linked` holds every program
+   * unit: texture uploads, then compile batches. Uploads also stop before the
+   * texture that would pass `budgetBytes` (one always goes, whatever its
+   * size); one three.js already holds, or disposed since, is passed over free. `linked` holds every program
    * whose link has been waited for; each new one is waited for (getUniforms)
    * right after its batch. Returns the programs linked in this step.
    */
   step(r: WarmupRenderer, clock: () => number, budgetMs: number, linked: WeakSet<WarmupProgram>,
-    stats: { texturesInitialized: number; slicedBatches: number }): number {
+    stats: { texturesInitialized: number; slicedBatches: number }, budgetBytes = Infinity): number {
     const start = clock();
     let linkedNow = 0;
+    let bytes = 0;
     let first = true;
     while (!this.done && (first || clock() - start < budgetMs)) {
-      first = false;
       if (this.texIdx < this.textures.length) {
-        r.initTexture(this.textures[this.texIdx++]);
+        const t = this.textures[this.texIdx];
+        if (t.image == null || disposedWhileQueued.has(t) || !needsUpload(r, t)) { this.texIdx++; continue; }
+        bytes += textureUploadBytes(t);
+        if (!first && bytes > budgetBytes) break;
+        first = false;
+        this.texIdx++;
+        r.initTexture(t);
         stats.texturesInitialized++;
         continue;
       }
+      first = false;
       const batch = this.nextBatch();
       if (batch.length === 0) continue;
       this.root.items = batch;
@@ -429,7 +508,7 @@ export class SlicedWarmJob {
 }
 
 export class RendererWarmup {
-  private phase: Phase = 'idle';
+  private phase: WarmPhase = 'idle';
   /** contentVersion the last completed (or running) cover-time warm saw. */
   private warmedVersion: number | null = null;
   private dirty = true;
@@ -447,15 +526,21 @@ export class RendererWarmup {
   /** Counters for tests / the acDebug surface. */
   readonly stats = {
     coverWarms: 0, sweepRenders: 0, texturesInitialized: 0, playCompiles: 0, playUploadRenders: 0, precompiles: 0,
-    /** Sliced warms (no KHR_parallel_shader_compile): frames run, compile batches, programs linked, longest frame (ms). */
+    /** SlicedWarmJob steps run (with the extension: texture uploads only), their compile batches, programs linked, longest step (ms). */
     sliceSteps: 0, slicedBatches: 0, slicedLinks: 0, sliceMaxStepMs: 0, sliceRefreshes: 0, uploadKindsLinked: 0, variantsCompiled: 0,
     /** warmSet drawables handed to a compile (both paths; a later cover's repeat counts again). */
     warmSetCompiled: 0,
     /** Play-time drawables left out of the compile (already compiled for their key); frames that left subtrees for the next (the per-frame cap). */
     playSkipped: 0, playDeferredFrames: 0,
   };
-  /** The running sliced cover warm (no KHR_parallel_shader_compile). */
+  /** The running cover warm's job: all of it without KHR_parallel_shader_compile, its texture uploads with it. */
   private coverJob: SlicedWarmJob | null = null;
+  /** With the extension: the cover compile's links are ready; textures that arrived since its start are queued. */
+  private linksReady = false;
+  private toppedUp = false;
+  /** Diagnostics (warmState): the clock at the last cover warm's start; the phase a lost context interrupted. */
+  private coverWarmAt: number | null = null;
+  private phaseAtLoss: WarmPhase | null = null;
   /** The content version the sliced cover warm last swept (null: not yet, or an arrival asked for another). */
   private sweptVersion: number | null = null;
   private lastSweepMs = 0;
@@ -582,16 +667,26 @@ export class RendererWarmup {
   /** The warm's phase, for diagnostics (CompileTrace). */
   get phaseName(): string { return this.phase; }
 
+  /**
+   * OBS.gtx960-context-lost — for a context loss's telemetry: the warm's phase (the one the loss interrupted, when a
+   * frame ran before the loss event) and ms since the last cover warm started (null: none on this page).
+   */
+  get lossState(): { phase: WarmPhase; sinceStartMs: number | null } {
+    return { phase: this.phaseAtLoss ?? this.phase, sinceStartMs: this.coverWarmAt === null ? null : this.clock() - this.coverWarmAt };
+  }
+
   /** Call once per frame, before the regular scene render. */
   tick(nowMs: number): void {
     if (this.opts.isContextLost?.()) {
       // Nothing to compile or upload into; what streamed in meanwhile is drawn (and linked) after a restore.
       this.pendingAdded.length = 0;
+      this.phaseAtLoss ??= this.phase;
       if (this.phase !== 'idle') { this.phase = 'idle'; this.generation++; }
       this.coverJob = null;
       this.dirty = true;
       return;
     }
+    this.phaseAtLoss = null;
     const version = this.opts.contentVersion();
     if (version !== this.lastVersion) {
       this.lastVersion = version;
@@ -629,7 +724,10 @@ export class RendererWarmup {
       this.tickSlicedCover(nowMs, version);
       return;
     }
-    if (this.phase === 'compiling') return;
+    if (this.phase !== 'idle') {
+      this.stepCoverWarm();
+      return;
+    }
 
     const changed = this.dirty || version !== this.warmedVersion;
     if (!changed) return;
@@ -644,15 +742,13 @@ export class RendererWarmup {
     this.warmedThisCover = true;
     this.warmedVersion = version;
     this.stats.coverWarms++;
+    this.coverWarmAt = this.clock();
     const gen = ++this.generation;
     this.pendingAdded.length = 0; // compileAsync(scene) below takes them
 
-    // 1. Textures — uploaded now rather than on first draw.
-    this.initTextures(this.scene);
-
-    // 2. Programs — compiled against the canvas (render target null), since
+    // 1. Programs — compiled against the canvas (render target null), since
     // the program cache key depends on the target's colour space / tone mapping.
-    this.phase = 'compiling';
+    // Started first: the links run off the main thread while the textures go up.
     const prevTarget = this.renderer.getRenderTarget();
     this.renderer.setRenderTarget(null);
     let compiled: Promise<unknown>;
@@ -663,12 +759,37 @@ export class RendererWarmup {
     }
     // The programs no scene holds yet (warmSet): started beside the scene's, never waited for.
     this.compileWarmSetAsync();
-    const startSweep = () => {
-      if (gen !== this.generation || this.phase !== 'compiling') return;
-      this.phase = 'sweeping';
-      this.sweepIndex = 0;
-    };
-    compiled.then(startSweep, startSweep);
+    this.linksReady = false;
+    this.toppedUp = false;
+    const ready = () => { if (gen === this.generation) this.linksReady = true; };
+    compiled.then(ready, ready);
+
+    // 2. Textures — uploaded now rather than on first draw, a bounded amount a frame.
+    this.coverJob = new SlicedWarmJob(this.scene, this.scene, this.camera, this.everCompiled, true);
+    this.runSlice(this.coverJob, WARM_UPLOAD_BYTES);
+    this.phase = this.coverJob.done ? 'compiling' : 'uploading';
+  }
+
+  /** One covered frame of a parallel-compile warm between its start and its sweep. */
+  private stepCoverWarm(): void {
+    const job = this.coverJob!;
+    if (job.done && this.linksReady) {
+      // What streamed in since the start would upload inside the sweep's draws, all at once: queued too. Once, so a
+      // world that never stops streaming still gets its sweep; the next warm takes the rest.
+      if (!this.toppedUp && this.opts.contentVersion() !== this.warmedVersion) {
+        this.toppedUp = true;
+        job.refresh(this.scene);
+      }
+      if (job.done) {
+        this.coverJob = null;
+        this.phase = 'sweeping';
+        this.sweepIndex = 0;
+        this.renderSweepPass();
+        return;
+      }
+    }
+    if (!job.done) this.runSlice(job, WARM_UPLOAD_BYTES);
+    this.phase = job.done ? 'compiling' : 'uploading';
   }
 
   /**
@@ -752,6 +873,7 @@ export class RendererWarmup {
       this.sweptVersion = null;
       this.lastSweepMs = nowMs;
       this.stats.coverWarms++;
+      this.coverWarmAt = this.clock();
       this.generation++;
       this.pendingAdded.length = 0; // the job's snapshot holds them
       this.coverJob = new SlicedWarmJob(this.scene, this.scene, this.camera, this.everCompiled);
@@ -929,39 +1051,23 @@ export class RendererWarmup {
     job.refresh(this.scene);
   }
 
-  /** One budgeted step of a sliced job, compiled for the canvas (render target null) as compileAsync is. */
-  private runSlice(job: SlicedWarmJob): void {
+  /**
+   * One budgeted step of a sliced job. Without the extension the clock is the only budget, as it always was
+   * (`budgetBytes` Infinity): `slicing` holds the tunnel there, so a byte cap would lengthen it. Compiled for the
+   * canvas (render target null) as compileAsync is.
+   */
+  private runSlice(job: SlicedWarmJob, budgetBytes = Infinity): void {
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     const t0 = this.clock();
     try {
       r.setRenderTarget(null);
-      this.stats.slicedLinks += job.step(r, this.clock, WARM_SLICE_BUDGET_MS, this.linked, this.stats);
+      this.stats.slicedLinks += job.step(r, this.clock, WARM_SLICE_BUDGET_MS, this.linked, this.stats, budgetBytes);
     } finally {
       r.setRenderTarget(prevTarget);
     }
     this.stats.sliceSteps++;
     this.stats.sliceMaxStepMs = Math.max(this.stats.sliceMaxStepMs, this.clock() - t0);
-  }
-
-  /** Upload every texture a subtree's materials reference (once each: three.js skips an uploaded texture). */
-  private initTextures(root: THREE.Object3D): void {
-    const textures = new Set<THREE.Texture>();
-    root.traverse(obj => {
-      const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if (!mat) return;
-      for (const m of Array.isArray(mat) ? mat : [mat]) {
-        collectMaterialTextures(m, textures);
-        this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
-      }
-    });
-    for (const t of textures) {
-      // A texture with no image data yet (async DAT decode pending) would
-      // upload an empty placeholder; leave it to its first real draw.
-      if (t.image == null) continue;
-      this.renderer.initTexture(t);
-      this.stats.texturesInitialized++;
-    }
   }
 
   /** 3. One scissored render per frame at the next warm heading. */
@@ -1034,7 +1140,9 @@ export class RendererWarmup {
       // variant (the cell kinds compile the sun loop out by define).
       for (const obj of queued) {
         this.stats.precompiles++;
-        this.initTextures(obj);
+        // A sky's few textures, all at once: in play its day-group rebuild is drawn this same frame.
+        new SlicedWarmJob(obj, this.scene, this.camera, this.everCompiled, true)
+          .step(r, this.clock, Infinity, this.linked, this.stats);
         r.compileAsync(obj, this.camera, this.scene).catch(() => { /* warm is best-effort */ });
       }
     } finally {

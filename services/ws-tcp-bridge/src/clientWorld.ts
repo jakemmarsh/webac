@@ -268,7 +268,12 @@ export interface ClientContextLoss {
   progNew?: number | null;
   geoNew?: number | null;
   texNew?: number | null;
+  /** OBS.gtx960-context-lost — the page's GPU warm-up phase at the loss and ms since its last cover warm started; only when sent. */
+  warm?: typeof WARM_PHASES[number] | null;
+  warmMs?: number | null;
 }
+/** The renderer's RendererWarmup WARM_PHASES. */
+export const WARM_PHASES = ['idle', 'uploading', 'compiling', 'slicing', 'sweeping'] as const;
 /** OBS.context-loss-reentry — bounds of the counts above. */
 const LOSS_ENTRIES_MAX = 100_000;
 const LOSS_COUNT_MAX = 1_000_000;
@@ -426,6 +431,8 @@ function contextLossesField(b: Record<string, unknown>): Pick<ClientFirstMinuteE
       ...('progNew' in e ? { progNew: uint(e.progNew, LOSS_COUNT_MAX) } : {}),
       ...('geoNew' in e ? { geoNew: uint(e.geoNew, LOSS_COUNT_MAX) } : {}),
       ...('texNew' in e ? { texNew: uint(e.texNew, LOSS_COUNT_MAX) } : {}),
+      ...('warm' in e ? { warm: pick(e.warm, WARM_PHASES) } : {}),
+      ...('warmMs' in e ? { warmMs: uint(e.warmMs, SESSION_MS) } : {}),
     });
   }
   return { contextLosses: out };

@@ -9,7 +9,7 @@ import {
   landblockX, landblockY,
 } from '@ac/shared';
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
-import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
+import { CollisionGrid, GridLayer, type GridEntry } from './CollisionGrid.js';
 import { landCellAt } from './RemotePhysics.js';
 import {
   airInsertCylinder, airInsertSphere, airInsertTerrain, airTransition, LANDING_Z, setCollide,
@@ -134,7 +134,7 @@ export const collisionKey = {
 /** Which part of an object a collision source is: part BSP, CylSphere or Sphere. */
 export type CollisionSourceKind = 'p' | 'c' | 's';
 
-interface CellCollision extends GridEntry {
+interface CellCollision extends GridEntry, Pick<ScopedSource, 'group' | 'groupOf'> {
   /** Its registry key (blockedBy). */
   key: CollisionKey;
   bsp: CollisionBSPNode;
@@ -194,6 +194,11 @@ interface CellCollision extends GridEntry {
    * against the cell's BSP only inside them.
    */
   cellBox?: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
+  /**
+   * PERF.jump-search-holds-frame — the BSP root's bounding sphere in the world (AC global), undefined when it has none:
+   * every test of a sphere against `bsp` begins by asking this one, so a source `apart` from it is passed over at once.
+   */
+  ball?: { x: number; y: number; z: number; r: number };
   /** The env cell this source is (an EnvCell) or stands in (one of its statics, collisionKey.cellStatic); 0 for any other. */
   envCellId: number;
 }
@@ -217,6 +222,27 @@ interface ScopedSource {
    * they touch.
    */
   shellCell?: LandSquare;
+  /** Its componentOf group, as found in the groups `groupOf` (inScope: asked of every source of every test). */
+  group?: number;
+  groupOf?: ReadonlyMap<number, number> | null;
+}
+
+/**
+ * Collision sources made once and laid in the world together as often as they are needed (DungeonCollision.collect /
+ * lay): what a planned flight meets of the server's objects is the same in every one of its steps.
+ */
+export class SourceSet {
+  /** @internal */
+  constructor(readonly cells: GridLayer<CellCollision>, readonly cylinders: GridLayer<CylinderObstacle>, readonly spheres: GridLayer<SphereObstacle>) {}
+
+  /** The sets' sources as one, in that order. */
+  static join(sets: readonly SourceSet[]): SourceSet {
+    return new SourceSet(
+      new GridLayer(sets.flatMap((s) => s.cells.entries)),
+      new GridLayer(sets.flatMap((s) => s.cylinders.entries)),
+      new GridLayer(sets.flatMap((s) => s.spheres.entries)),
+    );
+  }
 }
 
 /** A land cell's south-west corner, AC landblock-global metres. */
@@ -564,6 +590,17 @@ function underFromBehind(poly: PhysicsPolygon, p: { x: number; y: number; z: num
 function floorProbeMayHit(cell: CellCollision, acX: number, acY: number): boolean {
   const b = cell.floorBounds;
   return b !== null && acX >= b.minX && acX <= b.maxX && acY >= b.minY && acY <= b.maxY;
+}
+
+/** More than any rounding between the world's frame and a source's own. */
+const APART_SLACK_M = 0.01;
+
+/** A sphere of radius `r` at AC global (x, y, z) is clear of everything in the source's BSP (its `ball`). */
+function apart(cell: CellCollision, x: number, y: number, z: number, r: number): boolean {
+  const b = cell.ball;
+  if (!b) return false;
+  const dx = x - b.x, dy = y - b.y, dz = z - b.z, reach = r + b.r + APART_SLACK_M;
+  return dx * dx + dy * dy + dz * dz > reach * reach;
 }
 
 /** A mover's last-move results in a DungeonCollision (DungeonCollision.withMoveState). */
@@ -1288,7 +1325,11 @@ export class DungeonCollision {
         || (drop > 0 && scope.enteredBelow!(src.envCellId, drop));
     }
     if (scope.land || scope.home < 0) return true;
-    const c = this.componentOf(src.envCellId);
+    if (!this.components || src.groupOf !== this.components) {
+      src.group = this.componentOf(src.envCellId);
+      src.groupOf = this.components;
+    }
+    const c = src.group!;
     return c < 0 || c === scope.home;
   }
 
@@ -1349,7 +1390,21 @@ export class DungeonCollision {
       x: Math.floor((data.blockOffsetX + data.origin.x) / LAND_SQUARE_M) * LAND_SQUARE_M,
       y: Math.floor((data.blockOffsetY + data.origin.y) / LAND_SQUARE_M) * LAND_SQUARE_M,
     } : undefined;
-    const entry: CellCollision = { ...data, key, landCell, shellCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [] };
+    const entry: CellCollision = { ...data, key, landCell, shellCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [], group: -1, groupOf: null, ball: undefined };
+    // World XZ footprint: the physics BSP root's bounding sphere, scaled and
+    // carried out of the source's frame. No sphere → always scanned.
+    const bs = data.bsp.boundingSphere;
+    const c = bs ? quatRotate(data.quat, { x: bs.center.x * data.scale, y: bs.center.y * data.scale, z: bs.center.z * data.scale }) : null;
+    const ball = c && {
+      x: data.blockOffsetX + data.origin.x + c.x, y: data.blockOffsetY + data.origin.y + c.y, z: data.origin.z + c.z, r: bs!.radius * data.scale,
+    };
+    if (ball) entry.ball = ball;
+    const disc = ball ? [ball.x, ball.y, ball.r] as const : [NaN, NaN, NaN] as const;
+    if (this.collecting) {
+      entry.gridCells = this.cellGrid.tilesOf(...disc);
+      this.collecting.cells.push(entry);
+      return;
+    }
     if (prev) this.cellGrid.remove(prev);
     this.cells.set(key, entry);
     this.scopeEpoch++;
@@ -1366,18 +1421,7 @@ export class DungeonCollision {
         this.dropEnvCell(key);
       }
     }
-    // World XZ footprint: the physics BSP root's bounding sphere, scaled and
-    // carried out of the source's frame. No sphere → always scanned.
-    const bs = data.bsp.boundingSphere;
-    if (!bs) {
-      this.cellGrid.insert(entry, NaN, NaN, NaN);
-      return;
-    }
-    const c = quatRotate(data.quat, { x: bs.center.x * data.scale, y: bs.center.y * data.scale, z: bs.center.z * data.scale });
-    this.cellGrid.insert(entry,
-      data.blockOffsetX + data.origin.x + c.x,
-      data.blockOffsetY + data.origin.y + c.y,
-      bs.radius * data.scale);
+    this.cellGrid.insert(entry, ...disc);
   }
 
   private dropEnvCell(cellId: number): void {
@@ -1394,6 +1438,40 @@ export class DungeonCollision {
     this.cells.delete(key);
     this.scopeEpoch++;
     if (typeof key === 'number') { this.dropEnvCell(key); this.components = null; }
+  }
+
+  /** While `collect` runs: where its sources go instead of the world. */
+  private collecting: { cells: CellCollision[]; cylinders: CylinderObstacle[]; spheres: SphereObstacle[] } | null = null;
+
+  /** What `add` would register here (objects' sources, not env cells), made but left out of the world: for `lay`. */
+  collect(add: () => void): SourceSet {
+    const got = this.collecting = { cells: [] as CellCollision[], cylinders: [] as CylinderObstacle[], spheres: [] as SphereObstacle[] };
+    try { add(); } finally { this.collecting = null; }
+    return new SourceSet(new GridLayer(got.cells), new GridLayer(got.cylinders), new GridLayer(got.spheres));
+  }
+
+  /**
+   * Put a collected set in the world until the function returned is called; one at a time. Every test then meets its
+   * sources exactly as if each had just been added here, in the set's order, after everything else. Nothing may be added
+   * or removed while it lies there.
+   */
+  lay(set: SourceSet): () => void {
+    const put = (layer: SourceSet | null): void => {
+      this.cellGrid.lay(layer?.cells ?? null);
+      this.cylinderGrid.lay(layer?.cylinders ?? null);
+      this.sphereGrid.lay(layer?.spheres ?? null);
+      if (set.cells.entries.length) this.scopeEpoch++;
+    };
+    for (const e of set.cells.entries) this.cells.set(e.key, e);
+    for (const e of set.cylinders.entries) this.cylinders.set(e.key, e);
+    for (const e of set.spheres.entries) this.spheres.set(e.key, e);
+    put(set);
+    return () => {
+      for (const e of set.cells.entries) this.cells.delete(e.key);
+      for (const e of set.cylinders.entries) this.cylinders.delete(e.key);
+      for (const e of set.spheres.entries) this.spheres.delete(e.key);
+      put(null);
+    };
   }
 
   /** Remove whatever source (BSP cell, cylinder or sphere obstacle) is registered under `key`. */
@@ -1498,7 +1576,6 @@ export class DungeonCollision {
   ): void {
     if (radius <= 0) return;
     const prev = this.cylinders.get(key);
-    if (prev) this.cylinderGrid.remove(prev);
     const entry: CylinderObstacle = {
       key,
       x: worldX, z: worldZ, radius, bottomY, topY,
@@ -1506,9 +1583,15 @@ export class DungeonCollision {
       landCell: landKey(key), envCellId: envCellOfKey(key),
       seq: prev ? prev.seq : this.nextSeq++, gridCells: [],
     };
+    if (radius > this.maxObstacleRadius) this.maxObstacleRadius = radius;
+    if (this.collecting) {
+      entry.gridCells = this.cylinderGrid.tilesOf(worldX, worldZ, radius);
+      this.collecting.cylinders.push(entry);
+      return;
+    }
+    if (prev) this.cylinderGrid.remove(prev);
     this.cylinders.set(key, entry);
     this.cylinderGrid.insert(entry, worldX, worldZ, radius);
-    if (radius > this.maxObstacleRadius) this.maxObstacleRadius = radius;
   }
 
   removeCylinderObstacle(key: CollisionKey): void {
@@ -1532,16 +1615,21 @@ export class DungeonCollision {
   addSphereObstacle(key: CollisionKey, worldX: number, worldY: number, worldZ: number, radius: number): void {
     if (radius <= 0) return;
     const prev = this.spheres.get(key);
-    if (prev) this.sphereGrid.remove(prev);
     const entry: SphereObstacle = {
       key,
       x: worldX, y: worldY, z: worldZ, radius,
       landCell: landKey(key), envCellId: envCellOfKey(key),
       seq: prev ? prev.seq : this.nextSeq++, gridCells: [],
     };
+    if (radius > this.maxObstacleRadius) this.maxObstacleRadius = radius;
+    if (this.collecting) {
+      entry.gridCells = this.sphereGrid.tilesOf(worldX, worldZ, radius);
+      this.collecting.spheres.push(entry);
+      return;
+    }
+    if (prev) this.sphereGrid.remove(prev);
     this.spheres.set(key, entry);
     this.sphereGrid.insert(entry, worldX, worldZ, radius);
-    if (radius > this.maxObstacleRadius) this.maxObstacleRadius = radius;
   }
 
   removeSphereObstacle(key: CollisionKey): void {
@@ -2230,7 +2318,9 @@ export class DungeonCollision {
     let hitsInteriorCell: boolean | undefined;
     let scope: BodyScope | undefined;
     for (const cell of this.cellsNear(gx, gy, this.bodySphereRadius)) {
-      if (scoped(cell) && !this.inScope(cell, scope ??= this.bodyScope(gx, gy, baseY))) continue;
+      if (scoped(cell)) scope ??= this.bodyScope(gx, gy, baseY);
+      if (this.bodySphereHeights.every((h) => apart(cell, gx, gy, baseY + h, this.bodySphereRadius))) continue;
+      if (scoped(cell) && !this.inScope(cell, scope!)) continue;
       const inv = 1 / cell.scale;
       let checkSolid = true;
       if (cell.building) {
@@ -2513,7 +2603,9 @@ export class DungeonCollision {
     let scope: BodyScope | undefined;
     let reached: ((cell: CellCollision) => boolean) | undefined;
     for (const cell of this.cellsNear(destX, destZ, this.bodySphereRadius)) {
-      if (scoped(cell) && !this.inScope(cell, scope ??= this.bodyScope(destX, destZ, worldPos.y))) continue;
+      if (scoped(cell)) scope ??= this.bodyScope(destX, destZ, worldPos.y);
+      if (this.bodySphereHeights.every((h) => apart(cell, destX, destZ, worldPos.y + h + restFloat, this.bodySphereRadius))) continue;
+      if (scoped(cell) && !this.inScope(cell, scope!)) continue;
       // Transform movement to cell-local (rotation only) — same for both spheres
       const inv = 1 / cell.scale;
       const cellMovement = scaleVec(quatRotate(quatConjugate(cell.quat), acMovement), inv);
@@ -2732,9 +2824,12 @@ export class DungeonCollision {
     const startZ = fromY + lowH - stepDownHeight;
     const landings: { y: number; placeY: number; normal: { x: number; y: number; z: number } }[] = [];
     let scope: BodyScope | undefined;
+    const down = stepDownHeight / 2 + STEP_SEARCH_SLACK;
     for (const cell of this.cellsNear(worldX, worldZ, lowH)) {
       // A body in an env cell steps down onto no land-cell source away from its outside portals.
-      if (scoped(cell) && !this.inScope(cell, scope ??= this.bodyScope(worldX, worldZ, fromY), stepDownHeight)) continue;
+      if (scoped(cell)) scope ??= this.bodyScope(worldX, worldZ, fromY);
+      if (apart(cell, worldX, worldZ, startZ + down, lowH + down)) continue;
+      if (scoped(cell) && !this.inScope(cell, scope!, stepDownHeight)) continue;
       const s = cell.scale;
       const inv = 1 / s;
       const upL = quatRotate(quatConjugate(cell.quat), AC_UP);
@@ -2914,9 +3009,10 @@ export class DungeonCollision {
     let scope: BodyScope | undefined;
     for (const cell of this.cellsNear(worldX, worldZ, FLOOR_QUERY_PAD)) {
       // A floor of a cell a body on the land has not reached counts where the body would be in it by then.
-      const met = !scoped(cell) || this.inScope(cell, scope ??= landCells());
-      if (!met && !scope?.entered) continue;
+      if (scoped(cell)) scope ??= landCells();
       if (!floorProbeMayHit(cell, worldX - cell.blockOffsetX, worldZ - cell.blockOffsetY)) continue;
+      const met = !scoped(cell) || this.inScope(cell, scope!);
+      if (!met && !scope?.entered) continue;
       const acLocal = {
         x: worldX - cell.blockOffsetX,
         y: worldZ - cell.blockOffsetY,

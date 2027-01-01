@@ -83,7 +83,7 @@ export class NetWorkerClient implements NetConnection {
   private _loginProfile: LoginProfile;
   private readonly pageLag = new PageLagWindow();
   /** Callers of afterQueued, in the order of their markers; one that ran out of time stays, without its callback. */
-  private readonly queued: Array<{ cb: (() => void) | null; due: number }> = [];
+  private readonly queued: Array<{ cb: (() => void) | null; withinMs: number; due: number | null }> = [];
 
   constructor(
     private readonly endpoint: NetWorkerEndpoint, url: string, opts: { loginProfile?: LoginProfile } = {},
@@ -100,11 +100,13 @@ export class NetWorkerClient implements NetConnection {
   }
 
   private receive(reply: NetReply): void {
+    // The time allowed starts with the first message handled, so the frame that asked doesn't use it up.
+    for (const q of this.queued) q.due ??= this.clock() + q.withinMs;
     this.handle(reply);
     if (this.queued.length === 0) return;
     // A timer cannot keep this limit: the browser queues it behind the messages it is meant to cut short.
     const now = this.clock();
-    for (const q of this.queued) if (q.cb && now >= q.due) { const { cb } = q; q.cb = null; cb(); }
+    for (const q of this.queued) if (q.cb && q.due !== null && now >= q.due) { const { cb } = q; q.cb = null; cb(); }
   }
 
   private handle(reply: NetReply): void {
@@ -160,7 +162,7 @@ export class NetWorkerClient implements NetConnection {
   handover(): void { this.post({ t: 'handover' }); }
 
   afterQueued(cb: () => void, withinMs: number): void {
-    this.queued.push({ cb, due: this.clock() + withinMs });
+    this.queued.push({ cb, withinMs, due: null });
     this.post({ t: 'mark' });
   }
 

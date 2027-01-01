@@ -22,7 +22,7 @@ import { assessedText, type AssessedVitals } from './itemRecord.js';
 import { pressOn } from './probeWalk.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, clearCellSpot, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { HazardBook, HOTSPOT_STATE, STEP_OFF_CLEAR_M, hazardText, parseHarmLine, wayOut, zoneAt, type HarmLine, type HazardKind, type HazardObject, type HazardZone } from './hazards.ts';
-import { BODY_HEIGHT_M, LEG_FIRM_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
+import { BODY_HEIGHT_M, LEG_FIRM_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightStop, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { wieldedWeapon } from './macro/wieldedWeapon.ts';
 import { ownArmorRow, ownFiguresText, spellsOnItem, type AuraMod } from './ownFigures.ts';
 import { gearKeeps, gearToAppraise, type SellGearInput } from './sellGear.ts';
@@ -38,7 +38,7 @@ const SKILL_MANA_CONVERSION = 16;
 import { MOTION_SKILL_HEAL_SELF } from './stanceMotion.ts';
 import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDied, parseVictimDeathLine, type DeathLoss } from './deathLines.ts';
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
-import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
+import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimSteps, runFor, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import { CLOSED_DOOR_M, type RouteCutOff, type RouteGap } from './cellPath.js';
 import { MELEE_REACH_M, MISSILE_REACH_M, STALE_PLACE_MS, extraBody, isMissileStyle, shootsFromAfar, swingFrom } from '../world/AttackReach.js';
 import type { SentPlace } from '../world/SentPlaces.js';
@@ -311,6 +311,8 @@ export interface AgentHost {
    * `through`: server-placed objects left out of the collision (a shut gate, to plan the way with it open).
    */
   navProbe?(from: NavPoint, to: { x: number; y: number }, stride?: number, through?: ReadonlySet<number>): NavPoint | null;
+  /** navProbe a few sub-steps at a time (NavProbe.steps). */
+  navProbeSteps?(from: NavPoint, to: { x: number; y: number }, stride?: number, through?: ReadonlySet<number>): Generator<void, NavPoint | null, void>;
   /** The walkable floor at a global (x, y) at or below feet height `fromZ` (+5 cm), from the client's collision; null = none. */
   navFloor?(x: number, y: number, fromZ: number): number | null;
   /** One airborne transition of the player's body (feet at from.z) moved (dx, dy) through the collision world; where it ends. Never moves the player. */
@@ -335,6 +337,12 @@ export interface AgentHost {
    * the collided airborne step and the landing's coast through one set of collision services, and the frame's ground).
    */
   navFlight?(): FlightBody;
+  /**
+   * PERF.jump-search-holds-frame — run `plan` (probes and flights, in one go) over the world as it stands now: what the
+   * host would look up again for every step of each, though nothing moves until `plan` returns, it looks up once.
+   * Absent: `plan` is simply run.
+   */
+  navSteady?<T>(plan: () => T): T;
   /**
    * Which server family bills fall damage (jumpPlan.FallModel): 'ace' (ACE, ClassicACE) or 'gdle'
    * (GDLE, GDL-Classic, the AC1999 server). ACE's when absent.
@@ -1493,6 +1501,9 @@ type RouteStep = { x: number; y: number; z?: number; drop?: number; landing?: nu
   /** Reached by a running jump across a floorless cell this wide (m): the leg's search may jump (cellPath leap). */
   leap?: number };
 
+/** What a walk standing to plan may take of a frame of `frameMs` (AgentApi.SEARCH_FRAME_SHARE). */
+const searchShare = (frameMs: number): number => Math.min(25, Math.max(6, frameMs * AgentApi.SEARCH_FRAME_SHARE));
+
 /** Down through a floor opening: on the floor under it (its landing), within 3 m of it. Any other doorway: never by this test. */
 function passedRoute(r: RouteStep, here: { x: number; y: number; z: number }): boolean {
   return r.drop !== undefined && r.landing !== undefined && Math.abs(here.z - r.landing) < 1.5 && Math.hypot(r.x - here.x, r.y - here.y) < 3;
@@ -2010,7 +2021,7 @@ export class AgentApi {
     // In missile mode the shot is an arrow on the server's arc, not a straight bolt.
     const arc = this.selfNow()?.combatMode === 'missile' ? this.missileArcOfFire(guid, this.host.attackHeight?.() ?? 'medium') : null;
     if (arc && !arc.noArc) return arc.blockedAt !== null;
-    const lof = this.host.lineOfFire?.(guid);
+    const lof = this.sightOf(guid);
     return lof ? lof.blockedAt !== null : null;
   }
   /**
@@ -2306,8 +2317,11 @@ export class AgentApi {
     if (this.useInFlight()) return { ok: false, message: `not moved: ${AgentApi.USE_IN_FLIGHT_NOTE}` };
     return this.host.placeItem(guid, to) ? { ok: true, message: 'onto' in to ? `merging #${guid.toString(16)} onto #${to.onto.toString(16)}` : `moving #${guid.toString(16)} to pack ${to.packSlot}` } : { ok: false, message: 'the move was refused' };
   }
-  /** Every fellow, with where they are when the client can see them (an observation line). */
-  private fellowsAt(): NonNullable<AgentObservation['fellows']> {
+  /**
+   * Every fellow, with where they are when the client can see them (an observation line). `threatsToo`: with the monsters at
+   * them (fellowThreats), which only a player's observe reads: each stuck one is a line of fire swept from every fellow.
+   */
+  private fellowsAt(threatsToo = false): NonNullable<AgentObservation['fellows']> {
     const fs = this.host.fellows?.() ?? [];
     if (!fs.length) return [];
     const seen = new Map(this.nearby(1000).map((o) => [o.guid, o])); // in update range only (nearby)
@@ -2316,7 +2330,7 @@ export class AgentApi {
       const healthPct = f.health.max > 0 ? Math.round((100 * f.health.cur) / f.health.max) : 0;
       // With the floor they're on when not yours, as the nearby lines say it: "2 m SW" for a mage 6 m below under the
       // Fern ledge hid that no step reaches her (Bulwark, 2026-10-12).
-      const { threats, stuck: stuckThreats } = o ? this.fellowThreats(f.guid) : { threats: undefined, stuck: undefined };
+      const { threats, stuck: stuckThreats } = o && threatsToo ? this.fellowThreats(f.guid) : { threats: undefined, stuck: undefined };
       // A fellow well away on the landscape gets their map coordinates too: "401 m SW, down 76 m" four minutes after
       // "2 m S" read as a glitch to Arcanist, who asked where he was; it was right (Bulwark had run 400 m down the SW road
       // in 56 s, 2026-10-16 11:09Z), and his coordinates would have said so.
@@ -2377,6 +2391,36 @@ export class AgentApi {
     try { return f(); } finally { this.readMemo = null; }
   }
   private readMemo: { host: AgentItem[] | null; inv: AgentItem[] | null; data: Map<number, ReturnType<NonNullable<AgentHost['appraisalData']>>>; active: ReturnType<AgentApi['activeSpellsNow']> | null; hostActive: ReturnType<AgentHost['activeSpells']> | null } | null = null;
+  /**
+   * The host's line of fire to `guid`, swept once per tick (PERF.routine-nav-plan-stall-in-crowd). A routine step looks
+   * round three times (its conditions, its rules, the macro), and each look asked it again of every chaser that can't get
+   * to you: 20 of them at about 2 ms a sweep. Nothing moves inside one synchronous tick; outside a tick it is always swept.
+   */
+  private sightOf(guid: number): ReturnType<NonNullable<AgentHost['lineOfFire']>> | undefined {
+    const m = this.sights?.mine, g = guid >>> 0;
+    if (!m) return this.host.lineOfFire?.(guid);
+    if (!m.has(g)) m.set(g, this.host.lineOfFire?.(guid));
+    return m.get(g);
+  }
+  /** sightOf from where a fellow stands (host.lineOfFireFrom), swept once for each creature and fellow. */
+  private sightFrom(guid: number, fellow: number): ReturnType<NonNullable<AgentHost['lineOfFireFrom']>> | undefined {
+    const from = this.sights?.from, g = guid >>> 0, f = fellow >>> 0;
+    if (!from) return this.host.lineOfFireFrom?.(guid, fellow);
+    let m = from.get(f);
+    if (!m) from.set(f, m = new Map());
+    if (!m.has(g)) m.set(g, this.host.lineOfFireFrom?.(guid, fellow));
+    return m.get(g);
+  }
+  private sights: {
+    mine: Map<number, ReturnType<NonNullable<AgentHost['lineOfFire']>> | undefined>;
+    from: Map<number, Map<number, ReturnType<NonNullable<AgentHost['lineOfFireFrom']>> | undefined>>;
+  } | null = null;
+  /** Run `f` (synchronous: nothing moves meanwhile) with every line of fire swept once. */
+  private seeingOnce<T>(f: () => T): T {
+    if (this.sights) return f();
+    this.sights = { mine: new Map(), from: new Map() };
+    try { return f(); } finally { this.sights = null; }
+  }
   /** The host's carried items, once per read scope (a copy of the list each read). */
   private hostInventory(): AgentItem[] {
     const m = this.readMemo;
@@ -4434,7 +4478,7 @@ export class AgentApi {
     const hitting = this.attackersOfMe();
     return this.comingAt(me.guid).filter((x) => (except === undefined || x.guid >>> 0 !== except >>> 0) && !hitting.has(x.guid)
       && !this.host.isDying(x.guid) && !this.sawDying.has(x.guid >>> 0) && this.host.isAttackable(x.guid)
-      && Math.abs((this.host.object(x.guid)?.z ?? me.z) - me.z) < AgentApi.FLOOR_APART_M && !this.comingAtYouText(x).stuck);
+      && Math.abs((this.host.object(x.guid)?.z ?? me.z) - me.z) < AgentApi.FLOOR_APART_M && !this.stuckChase(x).stuck);
   }
 
   /**
@@ -4646,7 +4690,7 @@ export class AgentApi {
         this.push('aggro', `${this.threatText(c)} is coming at you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how}${this.missileNote(c)})${this.floorNote(c)}`, c.guid);
         this.lookAtLevels(this.nearby(AgentApi.AGGRO_RANGE_M).filter((o) => o.guid === c.guid));
       } else if (typeof v === 'number') {
-        const lof = this.host.lineOfFire?.(c.guid);
+        const lof = this.sightOf(c.guid);
         const wall = lof && lof.blockedAt !== null ? ` (no line of fire: ${lof.blocker ?? 'a wall'} in the way)` : '';
         if (c.otherFloor) this.push('aggro', `${this.threatText(c)} keeps coming at you from another floor, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${this.floorNote(c)}, and in ${Math.round(v / 1000)} s it hasn't reached yours${wall}: no melee from there, and it may find no way down or up. No more aggro for it until it is on your floor and closes in, or attacks.`, c.guid);
         else this.push('aggro', `${this.threatText(c)} keeps facing you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${this.floorNote(c)}, but it hasn't come closer in ${Math.round(v / 1000)} s${wall}: ${this.missileNote(c) ? 'it wields a missile weapon and can throw or shoot from there' : "stuck, or it can't path round to you"}. No more aggro for it until it closes in or attacks.`, c.guid);
@@ -4845,20 +4889,26 @@ export class AgentApi {
    */
   private comingAtYouText(c: { guid: number; how: string; on: boolean; dz: number; otherFloor: boolean }): { text: string; stuck: boolean } {
     const bits = [c.how];
-    const held = c.on ? null : this.aggroHeldFor(c.guid, 'me');
+    const { held, stuck } = this.stuckChase(c);
     if (held !== null) bits.push(`no closer in ${Math.round(held / 1000)} s`);
     if (c.otherFloor) bits.push(`${Math.abs(c.dz).toFixed(0)} m ${c.dz > 0 ? 'up' : 'down'}: another floor, no melee from there`);
-    // A chase that gets nowhere. One turned to face you is a shooter or caster standing to shoot (Monster_Navigation:
-    // a ranged monster TurnTo's its target and stands): no nearer is how it fights, and a floor doesn't stop a spell.
-    const chasing = c.how === 'running at you' || c.how.startsWith('closing');
-    const stuck = chasing && (held !== null || c.otherFloor);
     if (stuck) {
-      const lof = this.host.lineOfFire?.(c.guid);
+      const lof = this.sightOf(c.guid);
       if (lof && lof.blockedAt !== null) bits.push(`no line of fire: ${lof.blocker ?? 'a wall'} in the way`);
       const by = this.fellowBoltText(c.guid);
       if (by) bits.push(by);
     }
     return { text: bits.join(', '), stuck };
+  }
+
+  /**
+   * A chase at you that gets nowhere, and how long it has been held. One turned to face you is a shooter or caster
+   * standing to shoot (Monster_Navigation: a ranged monster TurnTo's its target and stands): no nearer is how it fights,
+   * and a floor doesn't stop a spell.
+   */
+  private stuckChase(c: { guid: number; how: string; on: boolean; otherFloor: boolean }): { held: number | null; stuck: boolean } {
+    const held = c.on ? null : this.aggroHeldFor(c.guid, 'me');
+    return { held, stuck: (c.how === 'running at you' || c.how.startsWith('closing')) && (held !== null || c.otherFloor) };
   }
 
   /**
@@ -4878,7 +4928,7 @@ export class AgentApi {
       if (!o?.cell || this.released(o)) continue;
       const g = toGlobal(o.cell, o.x, o.y);
       if (Math.hypot(g.x - me.g.x, g.y - me.g.y) > AgentApi.LINE_FELLOW_MAX_M) continue;
-      const lof = this.host.lineOfFireFrom(guid, f.guid);
+      const lof = this.sightFrom(guid, f.guid);
       if (!lof) continue;
       const d = Math.hypot(tg.x - g.x, tg.y - g.y, t.z - o.z);
       (lof.blockedAt === null ? open : shut).push(lof.blockedAt === null ? `${f.name} has a line of fire to it (${d.toFixed(0)} m from them)` : f.name);
@@ -5018,7 +5068,7 @@ export class AgentApi {
       if (casting) at.push(`${id} CASTING AT THEM (turned to face them, spell words ${Math.max(0, Math.round((this.host.now() - heard!) / 1000))} s ago), ${c.toWho.toFixed(0)} m from them${up(c)}`);
       else if (chasing && held !== null) {
         // Whether a bolt reaches it: from you, and from the fellows in view (the stuck one's own target among them).
-        const mine = this.host.lineOfFire?.(c.guid);
+        const mine = this.sightOf(c.guid);
         const by = this.fellowBoltText(c.guid);
         const lines = [mine ? (mine.blockedAt === null ? 'you have a line of fire to it' : 'no line of fire from you') : null, by].filter((x): x is string => !!x);
         stuck.push(`${id} (${how}, no closer to them in ${Math.round(held / 1000)} s, ${c.toWho.toFixed(0)} m from them${up(c)}${lines.length ? `; ${lines.join('; ')}` : ''})`);
@@ -5402,7 +5452,7 @@ export class AgentApi {
     const on = [...this.attackersOfMe().entries()];
     parts.push(this.attackingYouText());
     const onSet = new Set(on.map(([g]) => g));
-    const coming = this.comingAt(me.s.guid).filter((c) => !onSet.has(c.guid) && !this.comingAtYouText(c).stuck);
+    const coming = this.comingAt(me.s.guid).filter((c) => !onSet.has(c.guid) && !this.stuckChase(c).stuck);
     if (coming.length) parts.push(`coming at you: ${coming.slice(0, 3).map((c) => `${c.name} ${hex(c.guid)} ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)}`).join(', ')}${coming.length > 3 ? `, +${coming.length - 3} more` : ''}`);
     // Dead since your last look: kills reported (target-died, your casts) and the creatures these events were about
     // that are dead or dying now (their threat events were left out).
@@ -6717,6 +6767,10 @@ export class AgentApi {
   }
 
   observe(opts: ObserveOptions = {}, lean = false): AgentObservation {
+    return this.seeingOnce(() => this.observeNow(opts, lean));
+  }
+
+  private observeNow(opts: ObserveOptions, lean: boolean): AgentObservation {
     if (lean) this.leanUpkeep();
     this.host.wantFellowVitals?.();
     const radius = opts.radius ?? 60;
@@ -6751,7 +6805,8 @@ export class AgentApi {
       if (way) target.otherFloorWay = way;
     }
     const attackers = this.attackersOfMe();
-    const coming = me ? new Map(this.comingAt(me.s.guid).map((c) => [c.guid, this.comingAtYouText(c)] as const)) : new Map<number, { text: string; stuck: boolean }>();
+    // A routine's look asks only whether one comes and is stuck: the lines of fire its text tells of are the player's reading.
+    const coming = me ? new Map(this.comingAt(me.s.guid).map((c) => [c.guid, lean ? { text: c.how, stuck: this.stuckChase(c).stuck } : this.comingAtYouText(c)] as const)) : new Map<number, { text: string; stuck: boolean }>();
     for (const o of target ? [target, ...all] : all) {
       const n = attackers.get(o.guid);
       // A caster at range: its spells at you are no CombatEnemy swing, so they don't count in ATTACKING YOU, and one
@@ -6773,7 +6828,7 @@ export class AgentApi {
     if (target && target.kind === 'monster' && !target.dying) {
       // With a bow or thrown weapon ready, the arrow's own arc (a bolt flies straight; an arrow does not).
       const arc = this.missileStance() ? this.missileArcOfFire(target.guid, this.host.attackHeight?.() ?? 'medium') : null;
-      const lof = arc && !arc.noArc ? arc : this.host.lineOfFire?.(target.guid);
+      const lof = arc && !arc.noArc ? arc : this.sightOf(target.guid);
       if (lof && lof.blockedAt !== null) {
         target.lineOfFireBlockedAt = lof.blockedAt;
         if (lof.blocker) target.lineOfFireBlocker = lof.blocker;
@@ -6791,7 +6846,7 @@ export class AgentApi {
       nearby: all.filter((o, i) => i < max || o.pet === 'yours'),
       nearbyTotal: all.length,
       dialogs: this.host.dialogs(),
-      fellows: this.fellowsAt(),
+      fellows: this.fellowsAt(!lean),
       fellowshipAlone: (this.host.fellowshipInfo?.()?.count ?? 0) === 1,
       ...(hidden.length ? { unseen: hidden.slice(0, AgentApi.UNSEEN_MAX) } : {}),
       chat,
@@ -9413,6 +9468,30 @@ export class AgentApi {
   // ── map ──
 
   /** The client's jump physics for the planner, when the host has them (AGENT.walk-drops-jumps). */
+  /** The host's movement probe. */
+  private rawProbe(): NavProbe | undefined {
+    const probe: NavProbe | undefined = this.host.navProbe?.bind(this.host);
+    if (probe && this.host.navProbeSteps) probe.steps = this.host.navProbeSteps.bind(this.host);
+    return probe;
+  }
+
+  /** Plan over the world as it stands now (AgentHost.navSteady). */
+  private steadily<T>(plan: () => T): T {
+    return this.host.navSteady ? this.host.navSteady(plan) : plan();
+  }
+
+  /** The plan a walk stands for: a few ms more of it (planOn). Set anew by each tick that leaves it unfinished. */
+  private planning: ((budgetMs: number) => void) | null = null;
+
+  /**
+   * PERF.jump-search-holds-frame — a frame between two ticks (main.ts): the walk standing to plan plans on, with the same
+   * share of this frame as of the tick's. The tick comes ten times a second only, and since a search keeps to its budget
+   * there, that alone gave it a quarter of the time: nine seconds of planning were 37 of standing. Nothing else runs.
+   */
+  planOn(frameMs: number): void {
+    if (this.planning && this.task) this.steadily(() => this.planning!(searchShare(frameMs)));
+  }
+
   private jumpKit(): JumpKit | null {
     const h = this.host;
     if (!h.navFloor || !h.navAirStep || !h.jumpLaunch) return null;
@@ -10606,7 +10685,7 @@ export class AgentApi {
     // A bolt flies in a straight line and stops at the first wall, and the server says nothing when it does
     // ("You cast …" is all): a player who can't see the wall would cast into it again and again (2026-10-11).
     if (tg && tg !== me && s.projectile) {
-      const lof = this.host.lineOfFire?.(tg);
+      const lof = this.sightOf(tg);
       if (lof && lof.blockedAt !== null) {
         // What blocks it, by name (lineOfFire's blocker: an object's name, a wall, the floor or ceiling).
         const what = lof.blocker ?? 'a wall, the ground or an object';
@@ -10655,7 +10734,7 @@ export class AgentApi {
     }
     // The bolt's line of fire likewise (checked before the wait): a target that stepped behind a wall meanwhile.
     if (busyWaited > 0 && tg && tg !== me && s.projectile) {
-      const lof = this.host.lineOfFire?.(tg);
+      const lof = this.sightOf(tg);
       if (lof && lof.blockedAt !== null) return { ok: false, message: `${s.name} not cast${this.waitedText(busyWaited0, airWaited)}: no line of fire to ${this.nameOf(tg)} by the time it could go out (${lof.dist.toFixed(1)} m away): ${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m along the line would take the bolt. Cast again for where to stand.${this.shotReachNote(tg)}` };
     }
     // A repeat stopped (replaced, stopped, you died) while this cast waited: nothing more goes out.
@@ -11130,7 +11209,7 @@ export class AgentApi {
   }
 
   private boltBlockNote(tg: number): string | null {
-    const lof = this.host.lineOfFire?.(tg);
+    const lof = this.sightOf(tg);
     if (!lof || lof.blockedAt === null) return null;
     return `${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m from you is in the bolt's way (a monster can reach you through a closed door or grate; a bolt can't)`;
   }
@@ -12781,6 +12860,11 @@ export class AgentApi {
   static readonly LINE_BESIDE_M = 1;
   /** How often a walk going round for an open line (line=true) looks for it (ms). */
   static readonly LINE_LOOK_MS = 250;
+  /**
+   * The straight way to a goal stopped this much past its reach (m) may still come within it, slid along what stops it:
+   * 3.0 m at most over 36 such ways (of 1,300 blocked ones) at 0x8904, 0x01D2, 0x96B6 and Holtburg, 2026-12-31.
+   */
+  static readonly STOP_NEAR_REACH_M = 5;
   /** A last leg is judged straight to this far inside the goal's reach (m): the walk then stops on arrival there. */
   static readonly GOAL_REACH_SLACK_M = 0.3;
   /** A walk hit before it had moved this far (m) from where the first hit came had not set off yet. */
@@ -12864,6 +12948,12 @@ export class AgentApi {
    * and the 15 s cap then cut off searches that found the way (Bulwark in Holtburg's south houses, 2026-10-10).
    */
   static readonly SEARCH_FRAME_SHARE = 0.4;
+  /** A standing jump's aim is taken over several frames, at most this long (ms) past the settling, then finished at once. */
+  static readonly JUMP_AIM_MS = 3000;
+  /** What it takes of a frame (ms): the most a search may, since the body stands at an edge, ready to go. */
+  static readonly JUMP_AIM_SHARE_MS = 25;
+  /** ...and begun again when the body has moved this far (m) from where it was begun. */
+  static readonly JUMP_AIM_MOVED_M = 0.02;
 
   /** One raise toward `upTo`, with what changed: the routine's train action. */
   raiseOnce(stat: string, upTo: number): { ok: true; name: string; from: number; to: number; cost: number } | { ok: false; message: string; reached: boolean } {
@@ -14344,7 +14434,7 @@ export class AgentApi {
    * spot). Undefined when the client has no probe.
    */
   walkViewProbe(target = 0): NavProbe | undefined {
-    const rawProbe = this.host.navProbe?.bind(this.host);
+    const rawProbe = this.rawProbe();
     const me = this.me();
     if (!rawProbe || !me) return rawProbe;
     return avoidDisks(rawProbe, () => [...this.portalDisks(me.g, { enter: target }), ...this.npcBodyDisks(me.g, me.s.guid, target)]);
@@ -15243,7 +15333,7 @@ export class AgentApi {
     // waypoint is measured against the stretch walked since then, not just the point we landed on.
     let prev: { x: number; y: number } | null = null;
     // A jump under way: settling at the take-off, then in the air until `until`.
-    let jumping: { spec: JumpSpec; phase: 'settle' | 'air'; until: number } | null = null;
+    let jumping: { spec: JumpSpec; phase: 'settle' | 'air'; until: number; aim?: { at: NavPoint; steps: Generator<void, JumpSpec | null, void>; got?: { value: JumpSpec | null } | null } } | null = null;
     // Jumps and drops that came down off the plan, by take-off (to the half metre), and in all: each one plans again
     // from where it landed, so a jump that never carries replanned the same leap every 4 s for minutes (AC1999 start
     // dungeon 0x017E012E, 2026-10-16: the body rose and came down on its take-off 30 times).
@@ -15354,7 +15444,7 @@ export class AgentApi {
     };
     // Every portal but the destination is kept out of, like a wall (agent/portalAvoid.ts): stepping
     // into one teleports the player, and the collision the probe walks treats it as air.
-    const rawProbe = this.host.navProbe?.bind(this.host);
+    const rawProbe = this.rawProbe();
     type PortalDisk = AvoidDisk & { guid: number; label: string };
     let portalCache: { at: number; disks: PortalDisk[] } | null = null;
     const portals = (): PortalDisk[] => {
@@ -15757,13 +15847,17 @@ export class AgentApi {
       // Network (flee=true, two L110–160 undead on him) had a clear 49 m line that stopped 2.8 m short at the portal's own
       // disk; the search for a way round was still running when he died 1.1 s in, 0 m moved (2026-10-17 19:53:02Z).
       // Straight to the point `within` short of the middle on this line is straight there.
+      let short: NavPoint | null = null;
       if (aim.drop === undefined && reach === within && within > 1 && far > within) {
         const k = (far - (within - AgentApi.GOAL_REACH_SLACK_M)) / far;
         const edge = { ...aim, x: from.x + (aim.x - from.x) * k, y: from.y + (aim.y - from.y) * k };
         if (straightWalk(probe, from, edge)) { this.trace(`walk leg straight ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) (to its reach, ${within.toFixed(1)} m from its middle), ${route.length} doorway(s) ahead`); return; }
         // Where the straight probe stops (a disk's rim, the goal's own collision) already within its reach and on its floor
         // (not under a leader on a ledge): that is arriving, so straight on to it, not a search for a way to a middle no search can reach.
-        const stop = probe(from, aim);
+        // Asked only when the straight way's own legs stop near it: one probe over a way walled off well short of it runs
+        // on along the wall for the rest of the way (straightStop), seconds of it with the page held.
+        short = straightStop(probe, from, aim);
+        const stop = Math.hypot(short.x - aim.x, short.y - aim.y) <= within + AgentApi.STOP_NEAR_REACH_M ? probe(from, aim) : null;
         if (stop && Math.hypot(stop.x - aim.x, stop.y - aim.y) <= within - 0.05 && (aim.z === undefined || Math.abs(stop.z - aim.z) < AgentApi.FLOOR_APART_M) && straightWalk(probe, from, stop)) {
           this.trace(`walk leg straight ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}): the straight way stops ${Math.hypot(stop.x - aim.x, stop.y - aim.y).toFixed(1)} m from its middle, within its reach (${within.toFixed(1)} m)`);
           return;
@@ -15859,7 +15953,7 @@ export class AgentApi {
       // Where the straight probe stops, and with which disks (portals, NPCs) on: the trace said only "blocked", and a last
       // 5.9 m leg to the Mountain Keep exit portal stood 19 s searching where the cell DAT's own geometry has a way in
       // 15–22 search points from every spot in that doorway (2026-10-17 10:13:31Z): what stopped it live wasn't knowable.
-      const stopAt = probe(from, aim), stopPlain = rawProbe?.(from, aim);
+      const stopAt = short ?? straightStop(probe, from, aim), stopPlain = rawProbe ? straightStop(rawProbe, from, aim) : null;
       const at = (p: NavPoint | null | undefined): string => (p ? `(${p.x.toFixed(1)}, ${p.y.toFixed(1)}, z ${p.z.toFixed(1)})` : 'nowhere');
       this.trace(`walk leg blocked straight; searching ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}), ${route.length} doorway(s) ahead; the probe stops at ${at(stopAt)}${stopPlain && stopAt && Math.hypot(stopPlain.x - stopAt.x, stopPlain.y - stopAt.y) > 0.2 ? ` (${at(stopPlain)} without the portal / NPC disks)` : ''}`);
       startSearch(from, aim, 0);
@@ -15890,6 +15984,13 @@ export class AgentApi {
       search = new PathSearch(probe!, from, mid, { within: 4, spacing: 1, margin: 20, maxNodes: 6000, ...(jumps ? { jumps } : {}) });
       stretchSearch = search;
     };
+    const reachedAlready = (): boolean => {
+      const g = goal(), m = this.me();
+      if (!g || !m || follow) return false;
+      return Math.hypot(g.x - m.g.x, g.y - m.g.y) <= within && (g.z === undefined || Math.abs(m.s.z - g.z) < AgentApi.FLOOR_APART_M);
+    };
+    /** The walk ends at its next step with `cutOff`'s answer. */
+    const endsCutOff = (): boolean => cutOff !== null && !reachedAlready();
     // The first doorway route's climb above both ends (plan), for the answer.
     let routeClimb: { up: number; down: number; drops: number; dropM: number } | null = null;
     const me0z = this.selfNow()?.z ?? null;
@@ -15923,6 +16024,9 @@ export class AgentApi {
       }
       lockedOnly = route.length || !gl || directWide ? null : this.lastLockedOnly;
       cutOff = route.length || !gl || directWide || follow || lockedOnly || this.barrierNote(goalLocal()?.cell ?? undefined) ? null : this.cutOffNote();
+      // The walk ends at once with that (walkStep), so no way is looked for: the probes and searches of the first leg held
+      // the page 1.5 s (3.4 s at most) at every try of a route point with no way to it (0x8904, 2026-12-31).
+      if (endsCutOff()) { legs = []; search = null; tier = 0; return; }
       // A doorway route far longer than the straight distance (round by a rift and down the ramps of the doll dungeon,
       // ~300 m for a goal 40 m off): time for it, unless a time was given. Following, the duration is the limit.
       const me = this.me();
@@ -16095,7 +16199,7 @@ export class AgentApi {
       }
       // line=true and the walk ended short with the line still shut: that too, and where the target is.
       if (opts.line && targetGuid && !r.ok && !(r as { noLine?: boolean }).noLine && !/interrupted/.test(r.message) && this.host.object(targetGuid)) {
-        const lof = this.host.lineOfFire?.(targetGuid);
+        const lof = this.sightOf(targetGuid);
         if (lof && lof.blockedAt !== null) notes.push(`no open line to ${this.nameOf(targetGuid)} from here (${lof.blocker ?? 'a wall'} ${lof.blockedAt.toFixed(1)} m along the line)${this.lineWayNote(targetGuid, true)}`);
       }
       // Doors on the way only a lever or switch opens: which, and what may open them (the walk never uses one by hand).
@@ -16179,11 +16283,6 @@ export class AgentApi {
       within = baseCellWithin;
       this.trace("walk: no way onto the cell's middle; near it is near enough");
       return true;
-    };
-    const reachedAlready = (): boolean => {
-      const g = goal(), m = this.me();
-      if (!g || !m || follow) return false;
-      return Math.hypot(g.x - m.g.x, g.y - m.g.y) <= within && (g.z === undefined || Math.abs(m.s.z - g.z) < AgentApi.FLOOR_APART_M);
     };
     const walkStep = (now: number): AgentResult | null => {
       refreshTargetReach();
@@ -16319,7 +16418,7 @@ export class AgentApi {
         if (was !== 0 && !route.length && !search && !jumping && !doorDetour && (gc & 0xffff) >= 0x100 && (((gc ^ lbNow) & 0xffff0000) === 0 || (me.s.cell & 0xffff) < 0x100)) {
           plan();
           if (route.length) this.trace(`walk: into landblock 0x${(lbNow >>> 16).toString(16)}; the doorway route to the goal${((gc ^ lbNow) & 0xffff0000) !== 0 ? ` (in landblock 0x${(gc >>> 16).toString(16)})` : ''} is ${route.length} doorway(s)`);
-          if (search) return null;
+          if (search || endsCutOff()) return null;
         }
       }
       // Into a building's rooms with no doorway route (a far walk's 35 m stretch led in through a door standing open):
@@ -16341,14 +16440,14 @@ export class AgentApi {
         if (indoorsNow && !provenWay && !goalInHere && !follow && !route.length && !search && !jumping && !doorDetour && !directWide) {
           plan();
           if (route.length) this.trace(`walk: into a building's rooms (cell 0x${(me.s.cell >>> 0).toString(16)}) off the doorway route; the way on by its doorways is ${route.length} doorway(s)`);
-          if (search) return null;
+          if (search || endsCutOff()) return null;
         }
         // Out of a building onto the landscape with the goal in another building's rooms and no route left (the way out
         // was the route): that building's doorway route from here, as a walk set off from the street gets (planRoute).
         if (!indoorsNow && (gIn & 0xffff) >= 0x100 && !this.inDungeon(me.s.cell) && !route.length && !search && !jumping && !doorDetour && !directWide) {
           plan();
           if (route.length) this.trace(`walk: out on the landscape; the doorway route to the goal's building is ${route.length} doorway(s)`);
-          if (search) return null;
+          if (search || endsCutOff()) return null;
         }
       }
       const moved = lastAt ? Math.hypot(me.g.x - lastAt.x, me.g.y - lastAt.y) : 0;
@@ -16913,7 +17012,7 @@ export class AgentApi {
       // On the way to its room for a line (lineSeek): in range with the line open, stand there; still open standing, that is it.
       if (lineSeek && !arrivedNow && !jumping && fallFrom === null && now - lineSeek.looked >= AgentApi.LINE_LOOK_MS && Math.hypot(d, dz) <= lineSeek.range) {
         lineSeek.looked = now;
-        const open = this.host.lineOfFire?.(targetGuid)?.blockedAt === null;
+        const open = this.sightOf(targetGuid)?.blockedAt === null;
         if (open && !lineSeek.openAt) { release(); lineSeek.openAt = now; return null; }
         if (open) { arrivedNow = true; within = lineSeek.range; lineSeek.openAt = now; } // (stood here through a landing's settle)
         else if (lineSeek.openAt) { lineSeek.openAt = 0; prev = null; }
@@ -16923,7 +17022,7 @@ export class AgentApi {
       }
       // line=true: within reach of it is not enough while a wall stands between: close in, round the wall, until it opens.
       if (!follow && !jumping && arrivedNow && opts.line && targetGuid) {
-        const lof = this.host.lineOfFire?.(targetGuid);
+        const lof = this.sightOf(targetGuid);
         const beside = (this.host.objectReach?.(targetGuid) ?? 0) + AgentApi.LINE_BESIDE_M;
         // Over or under it (a range counts the straight distance through the floor), or right behind a wall from it, getting
         // nearer across opens nothing: the way on is the doorways to its room. In the Abandoned Tumerok Site walk_to a
@@ -16938,7 +17037,7 @@ export class AgentApi {
           prev = null;
           plan();
           best = Infinity; bestAt = now;
-          if (search) return null;
+          if (search || endsCutOff()) return null;
         } else if (lof && lof.blockedAt !== null && !lineSeek && d > beside + 0.1) {
           within = Math.max(beside, Math.min(within, d) - AgentApi.LINE_STEP_M);
           lineCloser++;
@@ -16947,7 +17046,7 @@ export class AgentApi {
           prev = null;
           plan();
           best = Infinity; bestAt = now;
-          if (search) return null;
+          if (search || endsCutOff()) return null;
         }
       }
       if (!follow && !jumping && arrivedNow) {
@@ -17043,7 +17142,22 @@ export class AgentApi {
           // Standing at the take-off with no key held: aim the jump from exactly here, face it, leap.
           if (now < j.until) return null;
           const kit = this.jumpKit();
-          const spec = (kit && reaimJump(kit, here, j.spec, fallBudget(me.s.health))) ?? j.spec;
+          // 35 flights, over as many frames as they take (from where the body stands: shoved meanwhile, from there; a body
+          // that won't stand still is not waited for).
+          let aimed: JumpSpec | null = null;
+          if (kit) {
+            const late = now - j.until > AgentApi.JUMP_AIM_MS;
+            if (!j.aim || (!late && Math.hypot(here.x - j.aim.at.x, here.y - j.aim.at.y, here.z - j.aim.at.z) > AgentApi.JUMP_AIM_MOVED_M)) {
+              j.aim = { at: here, steps: reaimSteps(kit, here, j.spec, fallBudget(me.s.health)) };
+            }
+            const { aim } = j, { steps } = aim;
+            const on = (ms: number): void => { aim.got ??= runFor(steps, ms, () => performance.now()); };
+            this.steadily(() => on(late ? Infinity : AgentApi.JUMP_AIM_SHARE_MS));
+            if (!aim.got) { this.planning = on; return null; }
+            j.aim = undefined;
+            aimed = aim.got.value;
+          }
+          const spec = aimed ?? j.spec;
           // A drop is one way: not down among a pack not yet awake (the pit's floor), unless asked to go on anyway.
           if (packOn && !underAttack && (me.s.cell & 0xffff) >= 0x100 && !rescue()) {
             const pack = packAt(spec.to);
@@ -17325,7 +17439,7 @@ export class AgentApi {
           }
         }
         let fresh = false;
-        if (!r) { r = sr.step(Math.min(25, Math.max(6, frameMs * AgentApi.SEARCH_FRAME_SHARE))); fresh = !!r; }
+        if (!r) { r = this.steadily(() => sr.step(searchShare(frameMs))); fresh = !!r; }
         if (!r && underAttack && now - timedAt > AgentApi.FLEE_SEARCH_MS) {
           // Hit while standing searching: a player under attack doesn't stand still to think. Take what the search
           // has (below) after a moment.
@@ -17338,7 +17452,7 @@ export class AgentApi {
           fresh = true; // run its full standing time: the same search again stands as long for no more
           this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still`);
         }
-        if (!r) return null;
+        if (!r) { this.planning = (ms) => { sr.step(ms); }; return null; }
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
         // Not one that never got off the spot: it costs nothing to run again, and what held it there may be gone.
         if (fresh && r.status === 'none' && !boxedIn(r) && searchWorld() === timedWorld) {
@@ -17851,11 +17965,12 @@ export class AgentApi {
       // (the back-and-forth Jake saw at the Holtburg blacksmith, 2026-10-09).
       const from = prev ?? { x: me.g.x, y: me.g.y };
       // The leg on to the next point from `a`: the next turn at its own height, any other point on its floor.
-      const goesOn = (a: NavPoint, to: { x: number; y: number; z?: number }, noClamber = false): boolean =>
-        !!probe && straightWalk(probe, a, to, 0.6, 0.15, { level: to === legs[1] ? TURN_LEVEL_M : undefined, noClamber });
+      const goesOn = (a: NavPoint, to: { x: number; y: number; z?: number }, noClamber = false, clambered?: { at: boolean }): boolean =>
+        !!probe && straightWalk(probe, a, to, 0.6, 0.15, { level: to === legs[1] ? TURN_LEVEL_M : undefined, noClamber, clambered });
       // The leg with the body a little to either side of its line: a leg that only just goes runs along the edge of what it
       // climbs, and a body a few cm off it, or slower, slides off. Up Fort Tethana's rampart ramp the walk cut the corner at
       // the top from 1.2 m short of the turn and fell 3.2 m to the yard (0x2581, 2026-12-25).
+      // Where the leg from the turn is no firmer, still from the turn: that leg was planned from there, this one was not.
       const firm = (a: NavPoint, to: { x: number; y: number; z?: number }): boolean => {
         const l = Math.hypot(to.x - a.x, to.y - a.y) || 1, ox = -(to.y - a.y) / l * LEG_FIRM_M, oy = (to.x - a.x) / l * LEG_FIRM_M;
         return [1, -1].every((s) => goesOn({ x: a.x + ox * s, y: a.y + oy * s, z: a.z }, { ...to, x: to.x + ox * s, y: to.y + oy * s }));
@@ -17865,7 +17980,9 @@ export class AgentApi {
       // rise too little to tell, and the body has to be let up it.
       const walksOn = (pt: { x: number; y: number; z?: number }, next: { x: number; y: number; z?: number }): boolean => {
         const z = pt.z ?? here.z;
-        return goesOn(here, next) && !(Math.abs(next.z! - here.z) > 0.3 && !firm(here, next) && firm({ x: pt.x, y: pt.y, z }, next)) && (goesOn(here, next, true) || Math.abs(here.z - z) > 0.3 || Math.hypot(next.x - pt.x, next.y - pt.y) < 1
+        // The leg is walked once for both questions, as it stands and by no clamber (PERF.routine-nav-plan-stall-in-crowd).
+        const clambered = { at: false };
+        return goesOn(here, next, false, clambered) && !(Math.abs(next.z! - here.z) > 0.3 && !firm(here, next)) && (!clambered.at || Math.abs(here.z - z) > 0.3 || Math.hypot(next.x - pt.x, next.y - pt.y) < 1
           || !goesOn({ x: pt.x, y: pt.y, z }, next, true));
       };
       let offTurn = false;
@@ -18166,7 +18283,7 @@ export class AgentApi {
         release();
         return stuckResult(d);
       }
-      if (stalls <= 2) { plan(); best = Infinity; bestAt = now; if (search || legs.length || (stalls === 1 && route.length)) return null; }
+      if (stalls <= 2) { plan(); best = Infinity; bestAt = now; if (search || endsCutOff() || legs.length || (stalls === 1 && route.length)) return null; }
       const glNow = goal();
       const outdoorsNow = (me.s.cell & 0xffff) < 0x100 && ((goalLocal()?.cell ?? 0) & 0xffff) < 0x100;
       const door = this.nearby(4).find((o) => o.kind === 'door' && !o.open && onStorey(o) && !o.notByHand && (!doorsTried.has(o.guid) || canReopen(o.guid))
@@ -18541,7 +18658,7 @@ export class AgentApi {
    */
   private rangedArrivalNote(guid: number): string {
     if (!guid) return '';
-    const lof = this.host.lineOfFire?.(guid);
+    const lof = this.sightOf(guid);
     if (!lof || lof.blockedAt === null) return '';
     const since = this.lineHintSince(guid);
     const spot = this.host.lineOfFireOpenSpot?.(guid);
@@ -18619,7 +18736,7 @@ export class AgentApi {
       return { f, d: Math.hypot(g.x - me.g.x, g.y - me.g.y), g, dz: o.z - me.s.z };
     }).filter((x): x is NonNullable<typeof x> => x !== null && x.d <= AgentApi.LINE_FELLOW_MAX_M).sort((a, b) => a.d - b.d);
     for (const n of near) {
-      const lof = this.host.lineOfFireFrom(guid, n.f.guid);
+      const lof = this.sightFrom(guid, n.f.guid);
       if (lof && lof.blockedAt === null) {
         const up = Math.abs(n.dz) >= AgentApi.FLOOR_APART_M ? `, ${Math.abs(n.dz).toFixed(0)} m ${n.dz > 0 ? 'up' : 'down'}` : '';
         return { name: n.f.name, where: `${n.d.toFixed(0)} m ${compassPoint(bearing(me.g, n.g))} of you${up}` };
@@ -19204,7 +19321,7 @@ export class AgentApi {
    * not walls. Silver Rats behind the shut doors of Arwic Mines 0x01E3029x read "a ghost" (Bulwark, 2026-10-15).
    */
   private meleeBlockerText(guid: number): string | null {
-    const lof = this.host.lineOfFire?.(guid);
+    const lof = this.sightOf(guid);
     if (!lof || lof.blockedAt === null) return null;
     const along = `${lof.blockedAt.toFixed(1)} m along the line to it`;
     // One throwing or shooting at you from there: not its melee, and it need not come.
@@ -19243,7 +19360,7 @@ export class AgentApi {
    */
   private swingsFromHere(guid: number): boolean {
     if (!this.withinMeleeReach(guid)) return false;
-    const lof = this.host.lineOfFire?.(guid);
+    const lof = this.sightOf(guid);
     if (lof && lof.blockedAt === null) return true;
     return this.attackersOfMe().has(guid);
   }
@@ -19420,7 +19537,7 @@ export class AgentApi {
       const t = toGlobal(o.cell, o.x, o.y);
       const d = Math.hypot(t.x - me.g.x, t.y - me.g.y);
       if (pick.spell.range !== undefined && d > pick.spell.range) return `${d.toFixed(1)} m away, beyond ${pick.spell.name}'s ${pick.spell.range} m`;
-      const lof = pick.projectile ? this.host.lineOfFire?.(guid) : null;
+      const lof = pick.projectile ? this.sightOf(guid) : null;
       if (lof && lof.blockedAt !== null) return `${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m along the line would take the bolt`;
       return null;
     };
@@ -19588,7 +19705,7 @@ export class AgentApi {
       return d && b.blockedAt !== null && classify(d, false) === 'door' ? { open: false, door: d.guid, why: `no clear shot: ${this.closedDoorInWay(d, b.blockedAt)}` } : null;
     };
     if (arc && !arc.noArc) return arc.blockedAt === null ? { open: true, why: '' } : door(arc) ?? { open: false, why: `no clear shot: the arrow's arc would hit ${arc.blocker ?? 'something'} ${arc.blockedAt.toFixed(1)} m out` };
-    const lof = this.host.lineOfFire?.(guid);
+    const lof = this.sightOf(guid);
     if (lof) return lof.blockedAt === null ? { open: true, why: '' } : door(lof) ?? { open: false, why: `no clear line of fire (${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m out)` };
     const o = this.host.object(guid);
     if (o && o.cell && this.planRoute(toGlobal(o.cell, o.x, o.y), o).length) return { open: false, why: 'doorways between you (no straight line through them)' };
@@ -21690,11 +21807,12 @@ export class AgentApi {
    */
   tick(marks?: AgentTickMarks): void {
     this.ticking = true;
-    try { this.tickNow(marks); } finally { this.ticking = false; }
+    try { this.seeingOnce(() => this.tickNow(marks)); } finally { this.ticking = false; }
     this.tellPace();
   }
 
   private tickNow(marks?: AgentTickMarks): void {
+    this.planning = null;
     const on = this.agentRunning();
     if (on !== this.running) {
       this.running = on;

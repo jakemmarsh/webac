@@ -18,9 +18,17 @@ export interface ProbeWalkBody {
   stepDown: number;
 }
 
-export function probeWalk(
+export type ProbeEnd = { x: number; z: number; floorY: number };
+
+export function probeWalk(...args: Parameters<typeof probeWalkSteps>): ProbeEnd {
+  const steps = probeWalkSteps(...args);
+  for (;;) { const s = steps.next(); if (s.done) return s.value; }
+}
+
+/** probeWalk, yielding after every sub-step (NavProbe.steps). */
+export function* probeWalkSteps(
   body: ProbeWalkBody, a: { x: number; z: number }, b: { x: number; z: number }, feet: number, stepLen: number, speed: number,
-): { x: number; z: number; floorY: number } {
+): Generator<void, ProbeEnd, void> {
   const quantum = newQuantum();
   const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / stepLen));
   const ex = (b.x - a.x) / n, ez = (b.z - a.z) / n;
@@ -34,6 +42,7 @@ export function probeWalk(
     held = Math.hypot(s.x - x, s.z - z) < stepLen * 0.07;
     x = s.x; z = s.z; floorY = ground;
     if (held && !quantum.open) break; // a whole update got nowhere: blocked
+    yield;
   }
   return { x, z, floorY };
 }

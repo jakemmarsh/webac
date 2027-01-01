@@ -42,6 +42,7 @@ import { BOOT_REASON_TOKENS, type BootReasonToken } from './PreworldReporter.js'
 // The leaf module, never boot/WebGlDiagnosis.js: that one imports this file (BUG.webgl-causes-init-cycle).
 import { WEBGL_FAILURE_CAUSES } from '../boot/WebGlFailureCauses.js';
 import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
+import type { WarmPhase } from '../scene/RendererWarmup.js';
 import { LongFrameTally, watchLongFrames, type LongFrameEntry, type LongFrameSummary } from './LongFrames.js';
 
 /** A first minute with this mean frame or worse is a slow one (tools/monitor/slow-minutes.py lists the same ones). */
@@ -180,6 +181,12 @@ export interface ContextLossEntry {
   progNew: number | null;
   geoNew: number | null;
   texNew: number | null;
+  /**
+   * OBS.gtx960-context-lost — the GPU warm-up (scene/RendererWarmup) at the loss: its phase, and ms since the
+   * last cover warm started (null: none on this page). Both null without a source.
+   */
+  warm: WarmPhase | null;
+  warmMs: number | null;
 }
 
 /** OBS.context-loss-reentry — the 1 s samples kept for a loss's growth window, and how long a loss counts 2D losses. */
@@ -757,6 +764,8 @@ export interface WorldReporterSources {
   glContexts?: () => number;
   /** OBS.context-loss-reentry — contexts made on this page and ms since our last deliberate release (ContextHealth webGlContextHistory), read at a loss. */
   glHistory?: () => { made: number; sinceReleaseMs: number | null } | null;
+  /** OBS.gtx960-context-lost — the GPU warm-up's phase and ms since its last cover warm started (RendererWarmup.lossState), read at a loss. */
+  warmAtLoss?: () => { phase: WarmPhase; sinceStartMs: number | null } | null;
   /** TELEM.resource-beat — the JS heap in use, MiB (pageResourceSources); null where the browser has no performance.memory. */
   heapMb?: () => number | null;
   /** TELEM.resource-beat — elements in the document / its <canvas> elements (pageResourceSources), read at a beat. */
@@ -1524,8 +1533,9 @@ export class WorldReporter {
   }
 
   /** OBS.context-loss-reentry — the fields of a loss that say what led up to it (read at the loss). */
-  private lossReentryFields(at: number): Pick<ContextLossEntry, 'entry' | 'sinceLeftMs' | 'tp' | 'tunnelMs' | 'glMade' | 'c2dLost' | 'progNew' | 'geoNew' | 'texNew'> {
+  private lossReentryFields(at: number): Pick<ContextLossEntry, 'entry' | 'sinceLeftMs' | 'tp' | 'tunnelMs' | 'glMade' | 'c2dLost' | 'progNew' | 'geoNew' | 'texNew' | 'warm' | 'warmMs'> {
     const hist = safe(this.src.glHistory, null);
+    const warm = safe(this.src.warmAtLoss, null);
     const c2d = safe(this.src.uiCanvasHealth, null)?.canvas2dLost;
     const c2dNow = typeof c2d === 'number' && Number.isFinite(c2d) ? c2d : null;
     // 2D losses of the same GPU reset can come just before the WebGL event: count from the last tick's total.
@@ -1546,6 +1556,8 @@ export class WorldReporter {
       progNew: grew(cur?.programs, base?.programs),
       geoNew: grew(cur?.geometries, base?.geometries),
       texNew: grew(cur?.textures, base?.textures),
+      warm: warm?.phase ?? null,
+      warmMs: count(warm?.sinceStartMs, SESSION_CAP_MS),
     };
   }
 

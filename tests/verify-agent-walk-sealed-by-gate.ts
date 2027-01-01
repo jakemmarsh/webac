@@ -222,7 +222,9 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('F
   // Each reading of the clock counts the same, so the walk is the same on a slow and a busy machine. At 0.8 and 0.9 ms the
   // searches with jumps start at the tower's foot and in the yard before it, where they spent their 1500 flights.
   // (BUG.agent-jump-search-flight-budget: before, neither those two nor 0.9 ms from 0.3 m aside got out.)
-  it.each([[0.8, 0, 0], [0.9, 0, 0], [0.9, 0.3, 0], [0.9, 0.2, -0.45], [0.4, 0, -0.6]])(
+  // At 0.4, 0.5 and 0.6 ms from 0.6 m south the planned leg up the ramp's end runs along its edge itself: walked from the turn,
+  // not cut short of it (a 3.3 m fall).
+  it.each([[0.8, 0, 0], [0.9, 0, 0], [0.9, 0.3, 0], [0.9, 0.2, -0.45], [0.4, 0, -0.6], [0.5, 0, -0.6], [0.6, 0, -0.6]])(
     'a character that can jump still gets out over the wall: the walk is not ended early for the shut gate (%f ms a reading, set off %f, %f m aside)', async (ms, dx, dy) => {
       let clock = 0;
       const spy = vi.spyOn(performance, 'now').mockImplementation(() => (clock += ms));

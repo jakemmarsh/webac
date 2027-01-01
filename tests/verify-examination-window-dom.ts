@@ -191,6 +191,27 @@ describe.skipIf(!domWindow)('GameUI.showExaminationWindow (real GameUI in happy-
     expect(texts.get(0x1000014c)).toBe('9');
   });
 
+  it('a re-appraisal draws only the rows that differ, and builds the list again when its rows change', () => {
+    const view = (rows: Array<[string, string]>, over = {}) => {
+      const v = drudge('8');
+      return { ...v, creature: { ...v.creature, stats: rows.map(([label, value]) => ({ label, value, color: 0 })), ...over } };
+    };
+    ui.showExaminationWindow(view([['Strength', '10'], ['Health', '50/50']]));
+    const el = ui.examinePanelHandle.elements.get(0x10000149) as HTMLElement;
+    const [str, health] = [...el.children];
+    expect(el.children.length).toBe(2);
+    texts.clear();
+    ui.refreshExaminationWindow(view([['Strength', '10'], ['Health', '50/50']]));
+    expect([...texts.values()]).not.toContain('10');
+    ui.refreshExaminationWindow(view([['Strength', '10'], ['Health', '31/50']]));
+    expect([...el.children]).toEqual([str, health]);
+    expect([...texts.values()]).toContain('31/50');
+    expect([...texts.values()]).not.toContain('10');
+    ui.refreshExaminationWindow(view([['Strength', '10'], ['Health', '31/50'], ['Mana', '5/5']]));
+    expect(el.children.length).toBe(3);
+    expect(el.children[0]).not.toBe(str);
+  });
+
   it('a re-appraisal landing after the close button does not reopen the window', () => {
     ui.showExaminationWindow(drudge('8'));
     ui.hideExaminePanel();

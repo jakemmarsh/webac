@@ -459,6 +459,7 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     // A burst in the last two seconds: 12 programs, 400 geometries, 90 textures.
     run(g, 1000, 16, true);
     info.programs += 12; info.geometries += 400; info.textures += 90;
+    g.r.setSources({ warmAtLoss: () => ({ phase: 'uploading', sinceStartMs: 412.4 }) });
     g.clock.t += 1200;
     const lossAt = g.clock.t;
     g.r.contextLostNow();
@@ -471,6 +472,7 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     expect(e).toMatchObject({
       entry: 2, sinceLeftMs: lossAt - leftAt, tp: false, tunnelMs: lossAt - released, glMade: 3,
       c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90, restoreMs: 1017,
+      warm: 'uploading', warmMs: 412,
     });
     expect(e.sinceTeleportMs).toBeLessThan(e.tunnelMs!);
     expect(sanitizeClientWorld(ev)).toEqual(ev);
@@ -500,7 +502,7 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     const left = g.events[g.events.length - 1] as WorldLeftEvent;
     expect(left.contextLosses.map((e) => e.c2dLost)).toEqual([80, 0]);
     // First entry of the page, no teleport edge with a direction, no history source, no renderer source.
-    expect(left.contextLosses[0]).toMatchObject({ entry: 1, sinceLeftMs: null, tp: null, tunnelMs: null, glMade: null, progNew: null, geoNew: null, texNew: null });
+    expect(left.contextLosses[0]).toMatchObject({ entry: 1, sinceLeftMs: null, tp: null, tunnelMs: null, glMade: null, progNew: null, geoNew: null, texNew: null, warm: null, warmMs: null });
     expect(sanitizeClientWorld(left)).toEqual(left);
   });
 
@@ -525,13 +527,13 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     const ev = sanitizeClientWorld({
       outcome: 'world_left', exit: 'logout',
       contextLosses: [
-        { ...base, entry: 3, sinceLeftMs: 5000, tp: false, tunnelMs: 7200, glMade: 9, c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90 },
-        { ...base, entry: -1, sinceLeftMs: 1.5, tp: 'yes', tunnelMs: 1e15, glMade: '9', c2dLost: -2, progNew: 1e9, geoNew: null, texNew: {} },
+        { ...base, entry: 3, sinceLeftMs: 5000, tp: false, tunnelMs: 7200, glMade: 9, c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90, warm: 'sweeping', warmMs: 900 },
+        { ...base, entry: -1, sinceLeftMs: 1.5, tp: 'yes', tunnelMs: 1e15, glMade: '9', c2dLost: -2, progNew: 1e9, geoNew: null, texNew: {}, warm: 'boom', warmMs: -1 },
         base,
       ],
     }) as ClientWorldLeftEvent;
-    expect(ev.contextLosses![0]).toEqual({ ...base, entry: 3, sinceLeftMs: 5000, tp: false, tunnelMs: 7200, glMade: 9, c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90 });
-    expect(ev.contextLosses![1]).toEqual({ ...base, entry: null, sinceLeftMs: null, tp: null, tunnelMs: null, glMade: null, c2dLost: null, progNew: null, geoNew: null, texNew: null });
+    expect(ev.contextLosses![0]).toEqual({ ...base, entry: 3, sinceLeftMs: 5000, tp: false, tunnelMs: 7200, glMade: 9, c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90, warm: 'sweeping', warmMs: 900 });
+    expect(ev.contextLosses![1]).toEqual({ ...base, entry: null, sinceLeftMs: null, tp: null, tunnelMs: null, glMade: null, c2dLost: null, progNew: null, geoNew: null, texNew: null, warm: null, warmMs: null });
     expect(ev.contextLosses![2]).toEqual(base);
   });
 

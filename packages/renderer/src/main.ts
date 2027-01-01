@@ -175,7 +175,7 @@ let agentKillTap: ((line: string) => void) | null = null;
 let agentSoundTap: ((guid: number, soundId: number) => void) | null = null;
 import { examineText } from './agent/examineText.js';
 import { EMOTE_INPUT_ACTION_MOTIONS, resolvePress, dispatchKeyPress } from './input/KeybindActionLookup.js';
-import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
+import { cellGraphCache, cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGraph, routeBarrier, routeCutOff } from './agent/cellPath.js';
 import { RoutineSync } from './agent/RoutineSync.js';
 import { isAutomationCommand } from './ui/automation/AutomationPanel.js';
 import { bridgeConnectApi } from './launcher/ConnectScreen.js';
@@ -279,10 +279,12 @@ import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
 import { motionSigns } from './agent/motionSigns.js';
 import { SentPlaces } from './world/SentPlaces.js';
 import { bodyPlaced, airGlide, airRise, stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
-import { addCreatureObstacles } from './world/CreatureCollision.js';
+import { HeldObstacles, addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity, walkOffVelocity } from './player/JumpLaunch.js';
 import { newQuantum } from './player/RetailQuantum.js';
-import { probeWalk } from './agent/probeWalk.js';
+import { probeWalkSteps, type ProbeEnd } from './agent/probeWalk.js';
+import { runOut } from './agent/jumpPlan.js';
+import type { NavPoint } from './agent/navPlanner.js';
 import { initialSlopeContact, noteSlideStep, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
 import type { GroundVelocity } from './player/LandingCoast.js';
 import { flyBody, heldGroundY, runBodyQuanta, settleContact, type BodyMotion, type FlownQuantum } from './player/BodyQuantum.js';
@@ -397,6 +399,7 @@ import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inve
 import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, HearSpeechData, PropertyUpdateData, VitalUpdateData, TurbineChatData, CombatNotificationData, TransientStringData, TellData, IdentifyResponseData, VendorInfoData, BookDataResponse, BookPageDataResponse, BookPageEditResponse, SkillUpdateData } from './network/ServerMessageHandler.js';
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
+import { crowdLog } from './network/crowdLog.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyBool, applyPublicUpdatePropertyInstanceId, descFlagsForPkStatus, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
@@ -1514,6 +1517,8 @@ async function main() {
     glContexts: liveWebGlContexts,
     // OBS.context-loss-reentry — contexts made on this page and ms since the last tunnel teardown, at a loss.
     glHistory: () => webGlContextHistory(),
+    // OBS.gtx960-context-lost — where the GPU warm was at a loss.
+    warmAtLoss: () => rendererWarmup?.lossState ?? null,
     viewRenders: viewRenderCount,
     pageLagMs: () => pageLagMs(),
     behindMs: () => pageBehindMs(),
@@ -3549,7 +3554,7 @@ async function main() {
     syncObjectLights(itemMesh, setupModelRenderer.loadSetupModel(setupId)?.lights,
       serverObjectManager?.getObject(wieldedGuid)?.physicsState ?? visual.physicsState ?? 0);
     heldCopyScripts?.start(itemMesh, setupId);
-    console.log(`[Wield] Attached ${equipped.name} (setup 0x${setupId.toString(16)}) to part_${loc.partId} (location=${parentLocation}, placement=${itemMesh.userData[WIELDED_PLACEMENT_KEY]}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${itemMesh.userData[WIELDED_FRAME_KEY] ?? 'identity'})`);
+    crowdLog(() => `[Wield] Attached ${equipped.name} (setup 0x${setupId.toString(16)}) to part_${loc.partId} (location=${parentLocation}, placement=${itemMesh.userData[WIELDED_PLACEMENT_KEY]}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${itemMesh.userData[WIELDED_FRAME_KEY] ?? 'identity'})`);
   }
 
   /**
@@ -3816,7 +3821,7 @@ async function main() {
     // BUG.server-object-setup-lights — the held item's own Setup lights.
     syncObjectLights(itemMesh, setupModelRenderer.loadSetupModel(item.setupId)?.lights, item.physicsState);
     heldCopyScripts?.start(itemMesh, item.setupId);
-    console.log(`[Wield] Attached ${item.name} to ${creature.name} part_${loc.partId} (location=${parentLocation}, placement=${itemMesh.userData[WIELDED_PLACEMENT_KEY]}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${itemMesh.userData[WIELDED_FRAME_KEY] ?? 'identity'})`);
+    crowdLog(() => `[Wield] Attached ${item.name} to ${creature.name} part_${loc.partId} (location=${parentLocation}, placement=${itemMesh.userData[WIELDED_PLACEMENT_KEY]}${placement === undefined ? ' from CreateObject' : ' from ParentEvent'}, frame=${itemMesh.userData[WIELDED_FRAME_KEY] ?? 'identity'})`);
   }
 
   /**
@@ -8986,6 +8991,8 @@ async function main() {
   // POLICY.no-automation-worlds — whether this session's world forbids automation (the bridge's routines answer;
   // agent/ServerAutomationPolicy.ts). Every way of acting for the player reads it.
   const serverAutomation = new ServerAutomationPolicy();
+  /** Between two agent ticks: a walk standing to plan plans on (AgentApi.planOn). */
+  let agentPlanOn: ((frameMs: number) => void) | null = null;
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
@@ -10841,7 +10848,7 @@ async function main() {
     const handlePlayScript = (guid: number, scriptType: number, intensity = 1.0, internal = false): void => {
       const r = playScriptTypeInOrder(pendingPlayScripts, playScriptSink, guid, scriptType, intensity, performance.now(), internal);
       if ('queued' in r) return;
-      console.log(r.played
+      crowdLog(() => r.played
         ? `[AC] PScript 0x${scriptType.toString(16)} → DAT script 0x${r.scriptId.toString(16)} via table 0x${(r.tableId ?? 0).toString(16)}`
         : `[AC] PScript 0x${scriptType.toString(16)} on 0x${guid.toString(16)}: nothing played (${r.reason})`);
     };
@@ -11352,7 +11359,9 @@ async function main() {
       updateKeptRecords: updateKeptStackRecords,
       getToolbarTarget: () => gameUI.hudState.target,
       getOpenContainerGuid: () => openContainerGuid,
-      syncInventoryUI,
+      // Once a frame, like every other inventory change: a cast spends several component stacks in one batch, and
+      // each message rebuilt the open pack grid by itself (BUG.fellow-update-rebuilds-social-panel's sweep).
+      syncInventoryUI: () => { inventoryDirty = true; },
       syncOpenContainerUI,
       updateHUD: () => gameUI.updateHUD(),
     };
@@ -11644,7 +11653,7 @@ async function main() {
         } else {
           attachWieldedToCreature(data.creatureGuid, data.wieldedGuid, data.parentLocation, data.placement);
         }
-        console.log(`[ParentEvent] creature=0x${data.creatureGuid.toString(16)} wielded=0x${data.wieldedGuid.toString(16)} location=${data.parentLocation} placement=${data.placement}${isMe ? ' (PLAYER)' : ''}`);
+        crowdLog(() => `[ParentEvent] creature=0x${data.creatureGuid.toString(16)} wielded=0x${data.wieldedGuid.toString(16)} location=${data.parentLocation} placement=${data.placement}${isMe ? ' (PLAYER)' : ''}`);
       },
 
       // ── Chat ──
@@ -12887,7 +12896,7 @@ async function main() {
           syncWornCopy(data.guid);
           inventoryDirty = true;
         }
-        console.log(`[Property] PublicInt: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
+        crowdLog(() => `[Property] PublicInt: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
       },
       // FAITHFUL.196 — Public property variants. Same diagnostic-only role
       // as PublicUpdatePropertyInt; pre-FAITHFUL.196 these were registered in
@@ -12901,7 +12910,7 @@ async function main() {
       // the wire parser emits this separately. Pre-fix the dispatcher emitted
       // the event but no consumer was registered → silent drop.
       onPublicUpdatePropertyInt64: (data: PropertyUpdateData) => {
-        console.log(`[Property] PublicInt64: guid=0x${data.guid.toString(16)} key=${data.key} value=${data.value}`);
+        crowdLog(() => `[Property] PublicInt64: guid=0x${data.guid.toString(16)} key=${data.key} value=${data.value}`);
       },
       onPublicUpdatePropertyBool: (data: PropertyUpdateData) => {
         // FAITHFUL.364 — Apply visible-state PropertyBool broadcasts to
@@ -12917,7 +12926,7 @@ async function main() {
         const val = data.value as boolean;
         const obj = serverObjectManager?.getObject(data.guid);
         if (obj) applyPublicUpdatePropertyBool(obj, data.key, val);
-        console.log(`[Property] PublicBool: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
+        crowdLog(() => `[Property] PublicBool: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
       },
       onPublicUpdatePropertyFloat: (data: PropertyUpdateData) => {
         const val = data.value as number;
@@ -12939,7 +12948,7 @@ async function main() {
           // Setup not resident) builds them at this value.
           serverObjectManager?.setServerTranslucency(data.guid, val);
         }
-        console.log(`[Property] PublicFloat: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
+        crowdLog(() => `[Property] PublicFloat: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
       },
       onPublicUpdatePropertyString: (data: PropertyUpdateData) => {
         const val = data.value as string;
@@ -12960,7 +12969,7 @@ async function main() {
             }
           }
         }
-        console.log(`[Property] PublicString: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
+        crowdLog(() => `[Property] PublicString: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}`);
       },
       onPublicUpdatePropertyDataID: (data: PropertyUpdateData) => {
         // FAITHFUL.378 / .380, BUG.icon-overlay-underlay-dropped and GDLE's
@@ -13022,7 +13031,7 @@ async function main() {
           const other = serverObjectManager?.getObject(data.guid);
           if (other) applyPublicUpdatePropertyInstanceId(other, data.key, val);
         }
-        console.log(`[Property] PublicIID: guid=0x${data.guid.toString(16)} key=${data.key} value=0x${val.toString(16)}`);
+        crowdLog(() => `[Property] PublicIID: guid=0x${data.guid.toString(16)} key=${data.key} value=0x${val.toString(16)}`);
       },
 
       // ── Vital updates ──
@@ -13050,7 +13059,7 @@ async function main() {
           if (data.cpSpent !== undefined) playerState.vitals.setExperienceSpent(maxVitalId, data.cpSpent);
           playerState.vitals.setCurrent(maxVitalId, data.value, playerState.attributes);
           const maxVal = playerState.vitals.getMax(maxVitalId, playerState.attributes);
-          console.log(`[Vital] ${VitalId[maxVitalId]}: ${data.value}/${maxVal}`);
+          crowdLog(() => `[Vital] ${VitalId[maxVitalId]}: ${data.value}/${maxVal}`);
           // BUG.char-panel-vitals-stale-on-tick — re-sync character panel
           // from updated playerState, mirroring onPrivateUpdateAttribute/
           // onPrivateUpdateSkill. Without this the panel's vitals rows
@@ -13480,7 +13489,7 @@ async function main() {
           propertiesString: data.propertiesString, propertiesInt: data.propertiesInt,
         });
         const title = examineTitle(header.displayName, obj?.stackSize ?? held?.stackSize ?? 1, data.propertiesString);
-        console.log(`[AC] Examine 0x${data.guid.toString(16)} "${title}": page=${page} success=${data.success ?? true} flags=0x${data.flags.toString(16)} creatureProfile=${!!data.creatureProfile}`);
+        crowdLog(() => `[AC] Examine 0x${data.guid.toString(16)} "${title}": page=${page} success=${data.success ?? true} flags=0x${data.flags.toString(16)} creatureProfile=${!!data.creatureProfile}`);
         // BUG.ac1999-appraisal-details — the weenie fields the item page is gated on, from wherever
         // the client holds the object: a shop ware's are its merchandise row's, a ground item's valid
         // locations its CreateObject record's (ui/examine/appraisedWeenie.ts).
@@ -13919,7 +13928,6 @@ async function main() {
       },
       onFellowshipUpdateFellow: (data) => {
         if (data.fellow) {
-          console.log(`[AC] Fellowship update: ${data.fellow.name} type=${data.updateType} hp=${data.fellow.healthCurrent}/${data.fellow.healthMax}`);
           gameUI.updateFellowshipMember(data.fellow);
         }
       },
@@ -14103,7 +14111,7 @@ async function main() {
         if (serverObjectManager?.pickupEvent(data.guid, data.positionSequence, data.instanceSequence)) {
           detachWieldedItemFromAnyWielder(data.guid);
         }
-        console.log(`[AC] PickupEvent: guid=0x${data.guid.toString(16)}`);
+        crowdLog(() => `[AC] PickupEvent: guid=0x${data.guid.toString(16)}`);
       },
       onVectorUpdate: (data) => {
         // DECOMP.remote-vector-update — SmartBox::DoVectorUpdate @ 004521c0:
@@ -14218,7 +14226,7 @@ async function main() {
             data.qw, data.qx, data.qy, data.qz,
           );
         } else {
-          console.log(
+          crowdLog(() =>
             `[AC] PublicUpdatePosition guid=0x${data.guid.toString(16)} `
             + `positionType=${data.positionType} landblock=0x${data.landblockId.toString(16)} `
             + `pos=(${data.x.toFixed(1)}, ${data.y.toFixed(1)}, ${data.z.toFixed(1)})`,
@@ -14625,7 +14633,7 @@ async function main() {
         if (!audioManager.isRunning) return;
         const r = pendingPlayScripts.inOrder(data.guid, () => playServerSound(data.guid, data.soundId, data.volume), performance.now());
         if ('queued' in r) return;
-        console.log(`[AC] Sound 0x${data.soundId.toString(16)} on 0x${data.guid.toString(16)} vol ${data.volume}: ${r.played ? `wave 0x${r.waveId.toString(16)} at the object` : `nothing (${r.reason})`}`);
+        crowdLog(() => `[AC] Sound 0x${data.soundId.toString(16)} on 0x${data.guid.toString(16)} vol ${data.volume}: ${r.played ? `wave 0x${r.waveId.toString(16)} at the object` : `nothing (${r.reason})`}`);
       },
 
       // ── UseDone ──
@@ -14760,7 +14768,7 @@ async function main() {
 
       // ── Wield object confirmation from server ──
       onWieldObject: (data) => {
-        console.log(`[AC] WieldObject: item=0x${data.itemGuid.toString(16)} location=0x${data.location.toString(16)}`);
+        crowdLog(() => `[AC] WieldObject: item=0x${data.itemGuid.toString(16)} location=0x${data.location.toString(16)}`);
         // RecvNotice_ServerSaysMoveItem @ 00563260 (UIQueueManager 0x23): a moved ground container is released.
         if (data.itemGuid === openContainerGuid) releaseGroundObject();
         // BUG.stack-merge-not-found sweep — ServerSaysMoveItem(0, …): an item wielded straight out of the
@@ -14825,7 +14833,7 @@ async function main() {
         // TryRemoveFromInventoryWithNetworking's GiveItem/SpendItem/ToCorpseOnDeath cases
         // (Player_Inventory.cs:124,226,3096). No ground-drop sound here — that's
         // onInventoryPutIn3D's job for the distinct GameEventInventoryPutObjectIn3D message.
-        console.log(`[AC] InventoryRemoveObject: item=0x${data.itemGuid.toString(16)} left inventory (consume/give/corpse)`);
+        crowdLog(() => `[AC] InventoryRemoveObject: item=0x${data.itemGuid.toString(16)} left inventory (consume/give/corpse)`);
         // CORE.17.k.c.a.a — UIQueueManager's case 0x24 → ServerSaysRemove
         // @ 0058e4c0 = ServerSaysMoveItem(this, 0, 0, 0, 0, 1), whose
         // id-matched clear releases the pending request for a given /
@@ -14855,12 +14863,12 @@ async function main() {
       onPlayScript: (data) => {
         const r = pendingPlayScripts.inOrder(data.guid, () => playScriptDid(playScriptSink, data.guid, data.scriptId), performance.now());
         if ('queued' in r) return;
-        console.log(`[AC] PlayScript: guid=0x${data.guid.toString(16)} script=0x${data.scriptId.toString(16)}${r.played ? '' : ` — nothing played (${r.reason})`}`);
+        crowdLog(() => `[AC] PlayScript: guid=0x${data.guid.toString(16)} script=0x${data.scriptId.toString(16)}${r.played ? '' : ` — nothing played (${r.reason})`}`);
       },
 
       // ── PlayEffect (0xF755, ACE GameMessageScript): a PScriptType + intensity.
       onPlayEffect: (data) => {
-        console.log(`[AC] PlayEffect: guid=0x${data.guid.toString(16)} effectId=0x${data.effectId.toString(16)} scale=${data.scale}`);
+        crowdLog(() => `[AC] PlayEffect: guid=0x${data.guid.toString(16)} effectId=0x${data.effectId.toString(16)} scale=${data.scale}`);
         boltOutcomeReporter?.script(data.guid, data.effectId, data.guid === aceCharGuid || !!serverObjectManager?.getObject(data.guid)); // TELEM.bolt-no-effect
         handlePlayScript(data.guid, data.effectId, data.scale);
       },
@@ -18998,16 +19006,8 @@ async function main() {
       agentStarted = true;
       const examined = new Map<number, string>();
       const EXAMINED_CAP = 500;
-      const agentCellGraphs = new Map<number, CellGraph>();
-      // A landblock's cell graph for the agent's routes and map coordinates. One read while a streamed file was still in
-      // flight may lack doors or floors: kept only when complete. The region's LandHeightTable: the terrain under each
-      // outside doorway (which doors the landscape walks up to).
-      const agentCellGraph = (cell: number): CellGraph => {
-        const lb = (cell & 0xffff0000) >>> 0;
-        let g = agentCellGraphs.get(lb);
-        if (!g) { g = loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }); if (g.complete !== false) agentCellGraphs.set(lb, g); }
-        return g;
-      };
+      // The region's LandHeightTable: the terrain under each outside doorway (which doors the landscape walks up to).
+      const agentCellGraph = cellGraphCache((lb) => loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }), () => performance.now());
       const showExamination = gameUI.showExaminationWindow.bind(gameUI);
       // PERF.long-session-record-caps — the newest EXAMINED_CAP examinations (2-5 quiet ones a kill in a macro session).
       gameUI.showExaminationWindow = (view) => { setBounded(examined, view.guid, examineText(view), EXAMINED_CAP); showExamination(view); };
@@ -19093,6 +19093,9 @@ async function main() {
       // stream-offset local frame). Server-spawned fixtures (awnings, forges, closed doors …) block like
       // any wall; only creatures are left out, since they move. The shared sliding normal is kept apart,
       // so a probe never touches the player.
+      // While the walk's planner runs in one go (navSteady): the fixtures as they stand, resolved at the first step that asks.
+      let agentSteady: { fixtures: HeldObstacles | null } | null = null;
+      const isFixture = (b: { guid: number }): boolean => !((serverObjectManager!.getObject(b.guid)?.itemType ?? 0) & ItemType.Creature);
       const agentNav = (through?: ReadonlySet<number>) => {
         const inDungeon = playerInDungeon;
         const lbX = ((dungeonLandblockId >>> 24) & 0xff) * 192, lbY = ((dungeonLandblockId >>> 16) & 0xff) * 192;
@@ -19101,7 +19104,11 @@ async function main() {
         const toGlobal = (wx: number, wz: number) => (inDungeon ? { x: wx + off.localX + lbX, y: wz + off.localY + lbY } : { x: wx, y: wz });
         const fixtures: MovementCreatureObstacles | null = serverObjectManager ? (collider, x, z, range) => {
           const collision = collider as DungeonCollision;
-          const still = serverObjectManager!.getBlockersNear(x, z, range).filter((b) => !through?.has(b.guid >>> 0) && !((serverObjectManager!.getObject(b.guid)?.itemType ?? 0) & ItemType.Creature));
+          if (agentSteady) {
+            agentSteady.fixtures ??= new HeldObstacles(serverObjectManager!.getBlockersNear(0, 0, Infinity).filter(isFixture), objectPhysics);
+            return agentSteady.fixtures.near(collision, x, z, range, through);
+          }
+          const still = serverObjectManager!.getBlockersNear(x, z, range).filter((b) => !through?.has(b.guid >>> 0) && isFixture(b));
           const keys = addCreatureObstacles(collision, still, objectPhysics);
           return () => { for (const k of keys) collision.removeKey(k); };
         } : null;
@@ -19121,6 +19128,25 @@ async function main() {
           }, x, z, feet, landCellAt(x, z)),
         }),
       });
+      // One walk probe (AgentHost.navProbe): its steps, the collision and move state to run them in, and its end as agent metres.
+      const agentProbe = (from: NavPoint, to: { x: number; y: number }, stride?: number, through?: ReadonlySet<number>) => {
+        const { inDungeon, toWorld, toGlobal, services } = agentNav(through);
+        const a = toWorld(from.x, from.y), b = toWorld(to.x, to.y);
+        // One 60 Hz frame of the run per sub-step (agent/probeWalk.ts), and the frame's own ground (bodyGroundY, searched
+        // from the feet plus the step's step-up), not the floor 0.6 m above them.
+        const speed = RUN_ANIM_SPEED * cameraController.runRate;
+        const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
+        const steps = probeWalkSteps({
+          step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement(
+            { x: px, z: pz, floorY: feet, inDungeon, airborne: false, slideVelocity: null },
+            dx, dz, dt, { ...services, quantum },
+          ),
+          ground: (px, pz, nx, nz, feet) => bodyGroundY(inDungeon, px, pz, nx, nz, floorSearchFromY(null, feet, collision.lastStepUp ?? 0), feet, feet),
+          stepDown: services.stepDownHeight + 0.05,
+        }, a, b, from.z, stride ?? Math.min(0.15, Math.max(0.04, speed / 60)), speed);
+        const end = ({ x, z, floorY }: ProbeEnd): NavPoint => { const g = toGlobal(x, z); return { x: g.x, y: g.y, z: floorY }; };
+        return { collision, state: agentBody(inDungeon, a.x, a.z, from.z), steps, end };
+      };
       // Automation's first action of a session (the macro or an agent acting straight after login, with no movement
       // key pressed yet) goes after one standing MoveToState, the one a teleport arrival sends
       // (CommandInterpreter::PlayerTeleported). ClassicACE's run/walk check dereferences the player's
@@ -19610,22 +19636,16 @@ async function main() {
           return o && body ? { radius: o.useRadius, distance: bodyCylinderDistance(body, playerRangeBody()) } : null;
         },
         navProbe: (from, to, stride, through) => {
-          const { inDungeon, toWorld, toGlobal, services } = agentNav(through);
-          const a = toWorld(from.x, from.y), b = toWorld(to.x, to.y);
-          // One 60 Hz frame of the run per sub-step (agent/probeWalk.ts), and the frame's own ground (bodyGroundY, searched
-          // from the feet plus the step's step-up), not the floor 0.6 m above them.
-          const speed = RUN_ANIM_SPEED * cameraController.runRate;
-          const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
-          const { x, z, floorY } = collision.withMoveState(agentBody(inDungeon, a.x, a.z, from.z), () => probeWalk({
-            step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement(
-              { x: px, z: pz, floorY: feet, inDungeon, airborne: false, slideVelocity: null },
-              dx, dz, dt, { ...services, quantum },
-            ),
-            ground: (px, pz, nx, nz, feet) => bodyGroundY(inDungeon, px, pz, nx, nz, floorSearchFromY(null, feet, collision.lastStepUp ?? 0), feet, feet),
-            stepDown: services.stepDownHeight + 0.05,
-          }, a, b, from.z, stride ?? Math.min(0.15, Math.max(0.04, speed / 60)), speed));
-          const g = toGlobal(x, z);
-          return { x: g.x, y: g.y, z: floorY };
+          const { collision, state, steps, end } = agentProbe(from, to, stride, through);
+          return end(collision.withMoveState(state, () => runOut(steps)));
+        },
+        navProbeSteps: function* (from, to, stride, through) {
+          const { collision, state, steps, end } = agentProbe(from, to, stride, through);
+          for (;;) {
+            const s = collision.withMoveState(state, () => steps.next());
+            if (s.done) return end(s.value);
+            yield;
+          }
         },
         // AGENT.walk-drops-jumps — the jump physics the walk plans with (agent/jumpPlan.ts): the floor
         // under a point, how far a body in the air gets at that height (airGlide) and how high it can rise
@@ -19644,6 +19664,11 @@ async function main() {
           const height = terrainCollision.getHeightAt(x, y);
           if (height === null) return null;
           return { sea: waterMap.blockWaterTypeAt(x, y) === LandWaterType.EntirelyWater, steep: !terrainCollision.isWalkable(x, y), wade: waterMap.waterDepthAt(x, y), height };
+        },
+        navSteady: (plan) => {
+          if (agentSteady) return plan();
+          agentSteady = { fixtures: null };
+          try { return plan(); } finally { agentSteady = null; }
         },
         navCeiling: (x, y, fromZ, toZ) => {
           const { inDungeon, toWorld, services } = agentNav();
@@ -20034,6 +20059,7 @@ async function main() {
         errorReporter?.report('error', `automation ${part} tick: ${String(err?.message ?? e)}`, { stack: err?.stack ?? null });
       };
       agentFrameTick = (mark, routineParts) => timedAgentTick({ agent: agentApi, ub: ubRuntime, ubOn: gameUI.automationAvailable, mag: magTools }, mark, agentTickFault, routineParts);
+      agentPlanOn = (frameMs) => { try { agentApi.planOn(frameMs); } catch (e) { agentTickFault('agent', e); } };
       // The routine engine catches its own step's faults (it stops the run and says why in chat); reported the same way.
       agentApi.routine.onFault = (e) => agentTickFault('routine', e);
       // AGENT.automation-panel — the player's surface over the same engine: the Automation panel
@@ -20608,7 +20634,7 @@ async function main() {
           }
           // The weenie now exists (AttemptSendLoginCompleteNotification @ 345886).
           loginCompleteNotifier.noteObjectCreated(obj.guid);
-          console.log(`[AC] objectCreate event: guid=0x${obj.guid.toString(16)} name="${obj.name}" hasPos=${!!obj.position} aceCharGuid=0x${(aceCharGuid ?? 0).toString(16)}`);
+          crowdLog(() => `[AC] objectCreate event: guid=0x${obj.guid.toString(16)} name="${obj.name}" hasPos=${!!obj.position} aceCharGuid=0x${(aceCharGuid ?? 0).toString(16)}`);
 
           // CORE.1 — our own CreateObject carries the character name + own
           // icon DID: retail titles the inventory panel with the character
@@ -21822,6 +21848,7 @@ async function main() {
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
+    else if (agentPlanOn) { agentPlanOn(Math.max(0, now - lastTime)); framePhases.mark(PHASE.agent); }
     // BUG.nametag-assess-burst: at most one background appraisal a frame, UB Assessor's pace (BackgroundAppraisal.ts).
     backgroundAppraisals.pump(now);
     portalUseCheck(now);
@@ -23014,7 +23041,7 @@ async function main() {
       ac1999LightPool ? ac1999LightCaps(degradeLod.controller.degMul) : degradeLod.controller.derived,
     );
 
-    // PERF.4 — under the portal-space cover: texture uploads, compileAsync
+    // PERF.4 — under the portal-space cover: compileAsync, texture uploads
     // and scissored warm passes; during play, newly streamed subtrees get an
     // async compile + a 1x1 geometry-upload draw.
     framePhases.mark(PHASE.lod);

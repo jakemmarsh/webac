@@ -26,6 +26,7 @@
 import { PropertyDataId } from '@ac/shared';
 import type { InventoryManager } from '@ac/shared';
 import type { PropertyUpdateData } from './ServerMessageHandler.js';
+import { crowdLog } from './crowdLog.js';
 import { applyPropertyDataIdUpdate, type ServerObject } from '../world/ServerObjectManager.js';
 
 export interface PublicPropertyDataIdDeps {
@@ -50,5 +51,6 @@ export function applyPublicPropertyDataIdUpdate(data: PropertyUpdateData, deps: 
     if (obj) applyPropertyDataIdUpdate(obj, data.key, val);
     else if (deps.inventory.applyPublicPropertyDataId(data.guid, data.key, val)) deps.onInventoryItemChanged(data.guid);
   }
-  (deps.log ?? console.log)(`[Property] PublicDID: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}${data.removed ? ' (removed)' : ''}`);
+  const line = (): string => `[Property] PublicDID: guid=0x${data.guid.toString(16)} key=${data.key} value=${val}${data.removed ? ' (removed)' : ''}`;
+  if (deps.log) deps.log(line()); else crowdLog(line);
 }

@@ -57,7 +57,7 @@ describe('PublicUpdateInstanceID(Wielder=0) detaches wielded mesh (FAITHFUL.345)
 
   it('still logs the diagnostic line (no regression)', () => {
     const block = MAIN.match(/onPublicUpdatePropertyInstanceID:[\s\S]+?^      \},/m)?.[0] ?? '';
-    expect(block).toMatch(/console\.log\(`\[Property\] PublicIID/);
+    expect(block).toMatch(/crowdLog\(\(\) => `\[Property\] PublicIID/);
   });
 
   it('imports PropertyInstanceId from @ac/shared', () => {

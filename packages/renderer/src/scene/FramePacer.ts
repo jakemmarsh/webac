@@ -16,6 +16,10 @@ export const FRAME_WAIT_BEHIND_MS = 500;
  * The longest a frame waits for the messages: the screen goes on moving however many there are. The message line keeps
  * this limit (afterQueued's withinMs): a timer comes due behind the same waiting messages, and an AC1999 crowd at 40
  * times slower drew one frame in 52 s. The timer here is for a line that has gone quiet.
+ *
+ * Both count from when the page is free again, not from when the frame began (BUG.frame-wait-spent-by-the-frame): a
+ * browser drawing one frame in 4 s had the second used up before its first message, handled one or two a frame and
+ * went 11, then 32 s behind (AC1999, 2027-01-01).
  */
 export const FRAME_WAIT_MAX_MS = 1000;
 
@@ -52,7 +56,9 @@ export class FramePacer {
       (deps.clearTimer ?? ((id) => clearTimeout(id as never)))(wait.timer);
       deps.request();
     };
-    wait.timer = (deps.setTimer ?? setTimeout)(go, FRAME_WAIT_MAX_MS);
+    const setTimer = deps.setTimer ?? setTimeout;
+    // The first runs only once this frame is over; the limit starts there.
+    wait.timer = setTimer(() => { if (this.wait === wait) wait.timer = setTimer(go, FRAME_WAIT_MAX_MS); }, 0);
     after(go, FRAME_WAIT_MAX_MS);
   }
 }

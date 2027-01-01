@@ -43,16 +43,19 @@ describe('FramePacer', () => {
     r.queued[0]!();
     expect(r.request).toHaveBeenCalledTimes(1);
     expect(r.pacer.waiting).toBe(false);
-    expect(r.timers[0]!.on).toBe(false);
-    r.timers[0]!.cb();
+    for (const t of r.timers) t.cb();
+    expect(r.timers.filter((t) => t.ms > 0)).toHaveLength(0);
     expect(r.request).toHaveBeenCalledTimes(1);
   });
 
   it('draws anyway after the longest wait, and a late answer does not ask twice', () => {
     const r = rig(60_000);
     r.pacer.next();
-    expect(r.timers[0]!.ms).toBe(FRAME_WAIT_MAX_MS);
+    expect(r.timers[0]!.ms).toBe(0); // due when this frame is over, however long it takes
     r.timers[0]!.cb();
+    expect(r.request).not.toHaveBeenCalled();
+    expect(r.timers[1]!.ms).toBe(FRAME_WAIT_MAX_MS);
+    r.timers[1]!.cb();
     expect(r.request).toHaveBeenCalledTimes(1);
     r.pacer.next(); // the next frame holds again; the first marker's late answer must not release it
     r.queued[0]!();
@@ -84,6 +87,23 @@ describe('NetWorkerClient.afterQueued', () => {
     for (const m of toPage.splice(0)) page!({ data: m });
     expect(seen).toEqual(['status', 'first', 'second']);
     stop();
+  });
+
+  it('a frame longer than the limit does not use it up: the waiting messages are still handled before the next one', () => {
+    let now = 0;
+    let page: ((ev: { data: NetReply }) => void) | null = null;
+    const client = new NetWorkerClient({
+      postMessage: () => {},
+      addEventListener: (_t: string, l: (ev: { data: NetReply }) => void) => { page = l; },
+    } as unknown as NetWorkerEndpoint, 'ws://x', {}, () => now);
+    const snap = { connected: true, link: { connected: true, secondsSinceLastPacket: 0 }, at: 1, loss: 0 };
+    const seen: string[] = [];
+    client.on(() => { seen.push('message'); now += 1; });
+    client.afterQueued(() => seen.push('held frame'), 1000); // as the frame begins
+    now += 4000; // and it takes 4 s to draw
+    for (let i = 0; i < 5; i++) page!({ data: { t: 'event', event: { type: 'status' } as never, snap } });
+    page!({ data: { t: 'marked', snap } });
+    expect(seen).toEqual(['message', 'message', 'message', 'message', 'message', 'held frame']);
   });
 
   it('calls back in the middle of a long line once the time is up, and never twice', () => {

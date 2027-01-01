@@ -13,7 +13,7 @@
  *    that is PartArray.GetRadius, the melee/use distance term.
  */
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
-import type { CollisionKey, DungeonCollision } from './DungeonCollision.js';
+import { SourceSet, type CollisionKey, type DungeonCollision } from './DungeonCollision.js';
 import { addObjectCollision, type AcQuat, type AcVec3, type ObjectPhysicsModel } from './ObjectCollision.js';
 
 export interface CollisionShapeSource {
@@ -169,4 +169,45 @@ export function addCreatureObstacles(
       { x: b.worldX, y: b.worldZ, z: b.worldY }, b.quat, b.scale || 1, 0, 0));
   }
   return keys;
+}
+
+/**
+ * PERF.jump-search-holds-frame — the blockers of one moment for many tests of it: the walk's planner steps a body through
+ * them thousands of times with nothing moving in between, and resolving, posing and filing the same doors anew for each
+ * step was most of a planned flight's cost. `near` lays in the collider exactly what
+ * addCreatureObstacles(ServerObjectManager.getBlockersNear(x, z, range)) would register there, until its return is called.
+ * Good only while no object moves: make a new one for the next frame.
+ */
+export class HeldObstacles {
+  private readonly own = new Map<CreatureBlocker, SourceSet>();
+  private readonly joined = new Map<string, SourceSet>();
+  private collider: DungeonCollision | null = null;
+  private last: { picked: CreatureBlocker[]; set: SourceSet } | null = null;
+
+  constructor(private readonly blockers: readonly CreatureBlocker[], private readonly physics: (setupId: number) => ObjectPhysicsModel | null) {}
+
+  near(collision: DungeonCollision, x: number, z: number, range: number, through?: ReadonlySet<number>): () => void {
+    if (collision !== this.collider) { this.collider = collision; this.own.clear(); this.joined.clear(); this.last = null; }
+    const picked: CreatureBlocker[] = [];
+    for (const b of this.blockers) {
+      const dx = b.worldX - x, dz = b.worldZ - z;
+      if (dx * dx + dz * dz > range * range || through?.has(b.guid >>> 0)) continue;
+      picked.push(b);
+    }
+    const last = this.last;
+    if (!last || last.picked.length !== picked.length || picked.some((b, i) => last.picked[i] !== b)) {
+      const key = picked.map((b) => b.guid).join();
+      let set = this.joined.get(key);
+      if (!set) {
+        set = SourceSet.join(picked.map((b) => {
+          let one = this.own.get(b);
+          if (!one) { one = collision.collect(() => { addCreatureObstacles(collision, [b], this.physics); }); this.own.set(b, one); }
+          return one;
+        }));
+        this.joined.set(key, set);
+      }
+      this.last = { picked, set };
+    }
+    return collision.lay(this.last!.set);
+  }
 }
