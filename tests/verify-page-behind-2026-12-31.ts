@@ -19,13 +19,18 @@ import { NetWorkerClient } from '../packages/renderer/src/network/NetWorkerClien
 import { EOR_LOGIN_PROFILE } from '../packages/network/src/LoginProfile.js';
 import { VERSION_1999 } from '../packages/network/src/era1999/Connection1999.js';
 import { WindowCap, PAGE_CAP_WINDOW_MS } from '../packages/renderer/src/telemetry/WindowCap.js';
-import { HandlerMeter, FRAME_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import {
+  HandlerMeter, FramePhaseTimer, FRAME_PHASES, PHASE, ROUTINE_PHASES, ROUTINE_PHASE, AGENT_PHASES, timedAgentTick,
+} from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { ALL_MODULES_OFF } from '../packages/shared/src/routines/index.ts';
+import { FakeHost } from './_harness/agentFake.ts';
 import { LAG_STEPS, LAG_EPISODES_MAX, LAG_WINDOW_MS } from '../packages/renderer/src/telemetry/PageLoad.js';
 import {
   WorldReporter, RESOURCE_BEAT_VISIBLE_MS, RESOURCE_BEATS_PER_HOUR, type PageLagEvent, type ResourceBeatEvent, type WorldEvent,
 } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { RefusalReporter, MAX_REFUSAL_EVENTS } from '../packages/renderer/src/telemetry/RefusalReporter.js';
-import { sanitizeClientWorld, LAG_STEPS as BRIDGE_LAG_STEPS } from '../services/ws-tcp-bridge/src/clientWorld.js';
+import { sanitizeClientWorld, LAG_STEPS as BRIDGE_LAG_STEPS, ROUTINE_PHASES as BRIDGE_ROUTINE_PHASES, AGENT_PHASES as BRIDGE_AGENT_PHASES } from '../services/ws-tcp-bridge/src/clientWorld.js';
 
 const DAY = 24 * 3600_000;
 
@@ -301,5 +306,64 @@ describe('TELEM.page-behind — page_lag', () => {
     expect(sanitizeClientWorld({ outcome: 'page_lag', step: 'x', lagMs: '5', winMs: -1, winPhaseMs: { bank: 5, [FRAME_PHASES[0]]: 7 }, longHandlerOp: 'Some Player', name: 'Some Player' }))
       .toMatchObject({ outcome: 'page_lag', step: null, lagMs: null, winMs: null, winPhaseMs: { [FRAME_PHASES[0]]: 7 }, longHandlerOp: null });
     expect(JSON.stringify(sanitizeClientWorld({ outcome: 'page_lag', name: 'Some Player' }))).not.toContain('Some Player');
+  });
+
+  // TELEM.window-automation-parts: a routine took 40 % of a laptop's seconds in a camp of 190 and nothing said which part.
+  it.each(['eor', 'dm', 'ac1999'])('%s: the routine and the agent tick by part, real tick to bridge', (era) => {
+    const g = rig(era);
+    const host = new FakeHost() as FakeHost & { agentAttached?: () => boolean };
+    host.agentAttached = () => true;
+    const api = new AgentApi(host);
+    let at = 0;
+    api.routine.tickClock = () => (at += 1); // every reading of the clock is 1 ms on
+    const timer = new FramePhaseTimer(() => at);
+    expect(api.routine.start({
+      name: 'T', modules: { ...ALL_MODULES_OFF }, initialState: 'Default', loot: [], buffSets: [], routes: [], states: [{ name: 'Default', rules: [] }],
+    }).ok).toBe(true);
+    g.r.enteredWorld();
+    let routine = 0, agent = 0;
+    g.ticks(2 * RESOURCE_BEAT_VISIBLE_MS, () => {
+      timer.begin(at);
+      timedAgentTick({ agent: api, ubOn: false }, (p) => timer.mark(p), (_p, e) => { throw e; }, (ms) => timer.addRoutine(ms), (ms) => timer.addAgent(ms));
+      routine += timer.frameMs[PHASE.routine]; agent += timer.frameMs[PHASE.agent];
+      // Each reading is one frame's work, kept from the frame before.
+      expect(Array.from(timer.agentMs)).toEqual(AGENT_PHASES.map(() => 1));
+      g.r.step(true, 10, timer.frameMs, timer.routineMs, timer.agentMs);
+    });
+    const [a, b] = g.of<ResourceBeatEvent>('resource_beat');
+    for (const e of [a, b]) expect(sanitizeClientWorld(e)).toEqual(e);
+    const sum = (o: object): number => Object.values(o).reduce((x: number, y) => x + (y as number), 0);
+    expect(Object.keys(b.winAgentMs).sort()).toEqual([...AGENT_PHASES].sort());
+    // Nothing counted twice, nothing beyond its phase.
+    expect(sum(a.winAgentMs) + sum(b.winAgentMs)).toBeLessThanOrEqual(agent);
+    expect(sum(a.winRoutineMs) + sum(b.winRoutineMs)).toBeLessThanOrEqual(routine);
+    expect(sum(b.winRoutineMs)).toBeGreaterThan(0);
+  });
+
+  it('an idle agent tick has no parts, and a page with no routine says so with empty ones', () => {
+    const host = new FakeHost() as FakeHost & { agentAttached?: () => boolean };
+    host.agentAttached = () => false;
+    const api = new AgentApi(host);
+    const said: number[][] = [];
+    timedAgentTick({ agent: api, ubOn: false }, () => {}, (_p, e) => { throw e; }, undefined, (ms) => { said.push(Array.from(ms)); });
+    expect(said).toEqual([AGENT_PHASES.map(() => 0)]);
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS, second(g, 0));
+    expect(g.of<ResourceBeatEvent>('resource_beat')[0]).toMatchObject({ winRoutineMs: {}, winAgentMs: {} });
+  });
+
+  it('five parts at most, largest first; the bridge knows the same words, drops others, and leaves an older page\'s out', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    const r = new Float64Array(ROUTINE_PHASES.length).map((_, i) => 10 * (i + 1));
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS, () => g.r.step(true, 400, phases({ routine: 280 }), r));
+    const b = g.of<ResourceBeatEvent>('resource_beat')[0];
+    expect(Object.keys(b.winRoutineMs)).toEqual(['other', 'upkeep', 'nav', 'loot', 'plan']);
+    expect(ROUTINE_PHASE.other).toBe(ROUTINE_PHASES.length - 1);
+    expect([...BRIDGE_ROUTINE_PHASES]).toEqual([...ROUTINE_PHASES]);
+    expect([...BRIDGE_AGENT_PHASES]).toEqual([...AGENT_PHASES]);
+    expect(sanitizeClientWorld({ outcome: 'page_lag', winRoutineMs: { plan: 5, 'Some Player': 6 }, winAgentMs: [1] })).toMatchObject({ winRoutineMs: { plan: 5 }, winAgentMs: null });
+    expect(sanitizeClientWorld({ outcome: 'page_lag' })).not.toHaveProperty('winRoutineMs');
   });
 });

@@ -56,7 +56,7 @@ import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { killedName, vendorSellRejectionReason, vtItemIs } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, missileFlatRange, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, getMaterialName, getObjectName, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, mapCoordsText, type ItemPalette, type RoutineStats } from './RoutineEngine.ts';
-import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
+import { AGENT_PHASE, AGENT_PHASES, type AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import type { ConfirmedLogoutOutcome } from '../session/LogoutFlow.js';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
@@ -1145,6 +1145,8 @@ export function isPlaceRecord(v: unknown): v is PlaceRecord {
   return typeof p.name === 'string' && typeof p.kind === 'string' && [p.cell, p.x, p.y, p.z].every((n) => typeof n === 'number' && Number.isFinite(n));
 }
 
+/** An object as it reads from where you stand (AgentApi.near), and whether its place is where it is now (nearPlace, asked only of those in reach). */
+interface NearEntry { d: AgentObject; o: AgentHostObject; myCell: number; at?: 'here' | 'stale' | 'unseen' }
 /** A carried item as a use's before / after reads it (AgentApi.packMark). */
 interface PackMark { name: string; stack: number; worn: boolean; stackable?: boolean; itemType?: number; wcid?: number }
 
@@ -2008,7 +2010,11 @@ export class AgentApi {
     return this.host.openContainer()?.items.find((i) => (i.guid >>> 0) === (guid >>> 0)) ?? null;
   }
   /** Every skill with its training (the macro's planners). */
-  skillList(): Array<{ id: number; name: string; training: 'untrained' | 'trained' | 'specialized'; base: number; buffed: number }> { return this.host.skillList?.() ?? []; }
+  skillList(): Array<{ id: number; name: string; training: 'untrained' | 'trained' | 'specialized'; base: number; buffed: number }> {
+    // Once per read scope: each item with a wield requirement reads it (wieldRequirements).
+    const m = this.readMemo;
+    return m ? (m.skills ??= this.host.skillList?.() ?? []).slice() : this.host.skillList?.() ?? [];
+  }
   spellTableData(): ReturnType<NonNullable<AgentHost['spellTableData']>> { return this.host.spellTableData?.() ?? null; }
   /** Whether this era's world can salvage (a Ust and the server's salvage handler). */
   canSalvage(): boolean { return !!this.host.salvage; }
@@ -2408,13 +2414,35 @@ export class AgentApi {
    * and returns its step) the inventory, the examinations and your enchantments are read once and shared; each read
    * still returns its own array. Nothing the server sends can land inside a synchronous call, so what `f` sees is what
    * it would have read anyway. Nested scopes are one scope.
+   * PERF.routine-steady-cost-crowd (2027-01-02): also where you stand (selfNow, me), the host's objects (hostObjects,
+   * hostObject) and what each reads as from where you stand (near). In a camp of 180 creatures and 600 objects each of
+   * those was built afresh by the host 5-10 times a tick, and where you are once for every creature described.
    */
   readScope<T>(f: () => T): T {
     if (this.readMemo) return f();
-    this.readMemo = { host: null, inv: null, data: new Map(), active: null, hostActive: null };
+    this.readMemo = { host: null, inv: null, data: new Map(), active: null, hostActive: null, objects: null, object: new Map(), near: null };
     try { return f(); } finally { this.readMemo = null; }
   }
-  private readMemo: { host: AgentItem[] | null; inv: AgentItem[] | null; data: Map<number, ReturnType<NonNullable<AgentHost['appraisalData']>>>; active: ReturnType<AgentApi['activeSpellsNow']> | null; hostActive: ReturnType<AgentHost['activeSpells']> | null } | null = null;
+  private readMemo: {
+    host: AgentItem[] | null; inv: AgentItem[] | null; data: Map<number, ReturnType<NonNullable<AgentHost['appraisalData']>>>; active: ReturnType<AgentApi['activeSpellsNow']> | null; hostActive: ReturnType<AgentHost['activeSpells']> | null;
+    skills?: ReturnType<AgentApi['skillList']>; self?: AgentHostSelf | null; me?: ReturnType<AgentApi['me']>;
+    objects: AgentHostObject[] | null; object: Map<number, AgentHostObject | null>; near: NearEntry[] | null;
+  } | null = null;
+  /** The host's objects, built once per read scope. */
+  private hostObjects(): Iterable<AgentHostObject> {
+    const m = this.readMemo;
+    return m ? (m.objects ??= [...this.host.objects()]) : this.host.objects();
+  }
+  /** One of the host's objects by id, built once per read scope. */
+  private hostObject(guid: number): AgentHostObject | null {
+    const m = this.readMemo;
+    if (!m) return this.host.object(guid);
+    // The list's rows, when it was read already.
+    if (!m.object.size && m.objects) for (const x of m.objects) m.object.set(x.guid, x);
+    let o = m.object.get(guid);
+    if (o === undefined) m.object.set(guid, (o = this.host.object(guid)));
+    return o;
+  }
   /**
    * The host's line of fire to `guid`, swept once per tick (PERF.routine-nav-plan-stall-in-crowd). A routine step looks
    * round three times (its conditions, its rules, the macro), and each look asked it again of every chaser that can't get
@@ -2445,6 +2473,8 @@ export class AgentApi {
     this.sights = { mine: new Map(), from: new Map() };
     try { return f(); } finally { this.sights = null; }
   }
+  /** What you carry by id, name and place only, without what examinations add to each row (inventory()). */
+  carriedRows(): AgentItem[] { return this.hostInventory(); }
   /** The host's carried items, once per read scope (a copy of the list each read). */
   private hostInventory(): AgentItem[] {
     const m = this.readMemo;
@@ -3513,7 +3543,7 @@ export class AgentApi {
     if (this.hazardCache && now - this.hazardCache.at < 250) return this.hazardCache;
     const me = this.feet();
     const objs: HazardObject[] = [];
-    if (me) for (const o of this.host.objects()) {
+    if (me) for (const o of this.hostObjects()) {
       if (!o.touch || !o.cell || o.lost || o.wielderId || o.containerId || ((o.physicsState ?? 0) & HOTSPOT_STATE) !== HOTSPOT_STATE) continue;
       const g = toGlobal(o.cell, o.x, o.y);
       if (Math.hypot(g.x - me.x, g.y - me.y) > AgentApi.HAZARD_SCAN_M) continue;
@@ -3976,7 +4006,7 @@ export class AgentApi {
    */
   private missileWielders(): Set<number> {
     const out = new Set<number>();
-    for (const o of this.host.wielded?.() ?? this.host.objects()) if (o.wielderId && (o.itemType & IT.MissileWeapon)) out.add(o.wielderId >>> 0);
+    for (const o of this.host.wielded?.() ?? this.hostObjects()) if (o.wielderId && (o.itemType & IT.MissileWeapon)) out.add(o.wielderId >>> 0);
     return out;
   }
   /** Whether a creature shoots or throws at `who` (you) from where it stands (world/AttackReach.ts). `holders`: missileWielders(). */
@@ -4420,9 +4450,10 @@ export class AgentApi {
     const out = new Map<number, number>();
     const now = this.host.now();
     const lines = this.attackLines.filter((l) => now - l.at <= AgentApi.ATTACKER_WINDOW_MS && l.guid !== null);
-    if (!lines.length || !this.me()) return out;
+    if (!lines.length) return out;
     // Only those still there and alive: a dead attacker's lines are not moved onto another of its name.
-    const alive = new Set(this.nearby(80).filter((o) => o.kind === 'monster' && !o.dying).map((o) => o.guid));
+    const alive = new Set<number>();
+    for (const e of this.readScope(() => this.near())) if (e.d.dist <= 80 && e.d.kind === 'monster' && !e.d.dying && this.nearPlace(e) === 'here') alive.add(e.d.guid);
     for (const l of lines) if (alive.has(l.guid!)) out.set(l.guid!, (out.get(l.guid!) ?? 0) + 1);
     return out;
   }
@@ -4436,7 +4467,7 @@ export class AgentApi {
   private shootingFrom(guid: number): number | null {
     const now = this.host.now();
     if (!this.attackLines.some((l) => l.shot && l.guid === guid && now - l.at <= AgentApi.ATTACKER_WINDOW_MS)) return null;
-    const o = this.nearby(80).find((x) => x.guid === guid);
+    const o = this.readScope(() => this.near()).find((x) => x.d.guid === guid && x.d.dist <= 80 && this.nearPlace(x) === 'here')?.d;
     const d = o ? Math.hypot(o.dist, o.dz) : 0;
     return d > AgentApi.MELEE_REACH_M ? d : null;
   }
@@ -4685,7 +4716,7 @@ export class AgentApi {
     const me = this.me();
     if (!me) return;
     const seen = new Set<number>();
-    for (const o of this.host.objects()) {
+    for (const o of this.hostObjects()) {
       if (!(o.itemType & IT.Creature) || !o.cell || this.released(o) || o.wielderId || o.containerId || o.guid === me.s.guid) continue;
       if (classify(o, this.host.isAttackable(o.guid)) !== 'monster') continue;
       const g = toGlobal(o.cell, o.x, o.y);
@@ -4724,7 +4755,7 @@ export class AgentApi {
     }
     // fellow-aggro and fellow-low.
     for (const f of this.host.fellows?.() ?? []) {
-      const fo = this.host.object(f.guid);
+      const fo = this.hostObject(f.guid);
       const fat = fo && fo.cell && !this.released(fo) ? toGlobal(fo.cell, fo.x, fo.y) : null;
       for (const c of fat ? this.comingAt(f.guid) : []) {
         if (c.on) this.longStuck.delete(c.guid >>> 0);
@@ -4817,14 +4848,14 @@ export class AgentApi {
       if (!st.held || now - st.at < AgentApi.AGGRO_LONG_STUCK_MS) continue;
       const g = Number(k.slice(0, k.indexOf(':'))) >>> 0;
       if (this.longStuck.has(g) || hitting.has(g)) continue;
-      const o = this.host.object(g);
+      const o = this.hostObject(g);
       if (!o?.cell || this.released(o)) continue;
       const p = toGlobal(o.cell, o.x, o.y);
       this.longStuck.set(g, { x: p.x, y: p.y, z: o.z, since: now, reach: this.reachableShort(g), checkedAt: now });
       this.trace(`aggro: ${this.nameOf(g)} #${g.toString(16)} held ${Math.round((now - st.at) / 1000)} s with nothing hit: long stuck, no more aggro alerts for it until it moves, hits or a way to it opens`);
     }
     for (const [g, ls] of this.longStuck) {
-      const o = this.host.object(g);
+      const o = this.hostObject(g);
       if (this.host.isDying(g) || this.dyingSeen.has(g) || hitting.has(g)) { this.longStuck.delete(g); continue; }
       if (!o?.cell || this.released(o)) {
         const seen = this.monsterSeen.get(g);
@@ -4849,7 +4880,7 @@ export class AgentApi {
   private aggroVerdict(key: string, c: { guid: number; on: boolean }, at: { x: number; y: number }, hitting: boolean, now: number, otherFloor = false): 'raise' | number | null {
     const was = this.comingSeen.get(key);
     this.comingSeen.set(key, now);
-    const o = this.host.object(c.guid);
+    const o = this.hostObject(c.guid);
     const g = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
     const st = this.aggroStall.get(key);
     // Come onto your floor: its closing in counts from where it arrived (its spot a storey off, overhead, is no measure).
@@ -5000,7 +5031,8 @@ export class AgentApi {
    * AGGRO_WINDOW_MS (a server that moves it by position updates only). A monster walking home (MoveToPosition) or aimed
    * at someone else is not coming at them. `dist`/`bearing` are from you; `toWho` from them; `on`: within reach of them.
    */
-  comingAt(who: number): Array<{ guid: number; name: string; level?: number; dist: number; bearing: number; toWho: number; how: string; on: boolean; dz: number; otherFloor: boolean }> {
+  comingAt(who: number): Array<{ guid: number; name: string; level?: number; dist: number; bearing: number; toWho: number; how: string; on: boolean; dz: number; otherFloor: boolean }> { return this.readScope(() => this.comingRead(who)); }
+  private comingRead(who: number): ReturnType<AgentApi['comingAt']> {
     const me = this.me();
     if (!me) return [];
     const self = who === me.s.guid;
@@ -5008,7 +5040,7 @@ export class AgentApi {
     let atZ = me.s.z;
     if (self) at = me.g;
     else {
-      const w = this.host.object(who);
+      const w = this.hostObject(who);
       if (!w || !w.cell || this.released(w)) return [];
       at = toGlobal(w.cell, w.x, w.y);
       atZ = w.z;
@@ -5016,9 +5048,8 @@ export class AgentApi {
     const now = this.host.now();
     const out: ReturnType<AgentApi['comingAt']> = [];
     for (const [guid, tr] of this.creatureTrail) {
-      const o = this.host.object(guid);
+      const o = this.hostObject(guid);
       if (!o || !o.cell || this.released(o) || this.host.isDying(guid) || this.dyingSeen.has(guid)) continue;
-      if (this.harmlessKind(o.name)) continue;
       const g = toGlobal(o.cell, o.x, o.y);
       let toWho = Math.hypot(g.x - at.x, g.y - at.y);
       if (toWho > AgentApi.AGGRO_RANGE_M) continue;
@@ -5031,6 +5062,7 @@ export class AgentApi {
         toWho = Math.hypot(toWho, dz);
         if (toWho > AgentApi.FELLOW_THREAT_M) continue;
       }
+      if (this.harmlessKind(o.name)) continue;
       const aim = tr.aim && now - tr.aim.at < AgentApi.AIM_MEMORY_MS ? tr.aim : null;
       const live = o.seeks && o.seeks.kind !== 'position' ? o.seeks : null;
       // Whether it is at them is by the straight line, heights and all (a fellow's toWho already is): a Dread 2 m
@@ -5547,12 +5579,24 @@ export class AgentApi {
    * one position for all of them. A host without bodyPosition: self() is the body.
    */
   private selfNow(): AgentHostSelf | null {
+    const m = this.readMemo;
+    if (!m) return this.readSelf();
+    if (m.self === undefined) m.self = this.readSelf();
+    return m.self;
+  }
+  private readSelf(): AgentHostSelf | null {
     const s = this.host.self();
     const b = s ? this.host.bodyPosition?.() : null;
     return s && b && b.cell ? { ...s, cell: b.cell >>> 0, x: b.x, y: b.y, z: b.z } : s;
   }
 
   private me(): { s: AgentHostSelf; g: { x: number; y: number }; heading: number } | null {
+    const m = this.readMemo;
+    if (!m) return this.readMe();
+    if (m.me === undefined) m.me = this.readMe();
+    return m.me;
+  }
+  private readMe(): { s: AgentHostSelf; g: { x: number; y: number }; heading: number } | null {
     const s = this.selfNow();
     if (!s || !s.cell) return null;
     return { s, g: toGlobal(s.cell, s.x, s.y), heading: yawToCompass(s.yaw) };
@@ -5618,7 +5662,7 @@ export class AgentApi {
     const aim = live ?? (!o.seeks && o.lastAim && now - o.lastAim.at < AgentApi.AIM_MEMORY_MS ? o.lastAim : null);
     if (!aim) return;
     if (aim.guid >>> 0 === me.s.guid >>> 0) { if (live?.kind === 'move') obj.petDoing = 'following you'; return; }
-    const t = this.host.object(aim.guid);
+    const t = this.hostObject(aim.guid);
     if (!t || !t.cell || this.released(t) || this.host.isDying(t.guid) || classify(t, this.host.isAttackable(t.guid)) !== 'monster') return;
     const a = toGlobal(o.cell!, o.x, o.y), b = toGlobal(t.cell, t.x, t.y);
     const apart = Math.hypot(b.x - a.x, b.y - a.y, t.z - o.z);
@@ -5628,9 +5672,9 @@ export class AgentApi {
   }
 
   /** Your pets as of this tick: when each came, and an event for one that is gone. */
-  private notePets(now: number): void {
+  private notePets(now: number, objects: readonly AgentHostObject[]): void {
     const mine = new Set<number>();
-    for (const p of this.myPets()) {
+    for (const p of this.myPets(objects)) {
       const g = p.guid >>> 0;
       mine.add(g);
       const had = this.petsOut.get(g);
@@ -6094,7 +6138,7 @@ export class AgentApi {
     for (const f of this.host.fellows?.() ?? []) {
       const g = f.guid >>> 0;
       if (g === (me.s.guid >>> 0)) continue;
-      const o = this.host.object(f.guid);
+      const o = this.hostObject(f.guid);
       const inView = !!o?.cell && !this.released(o) && !this.apartSpaces(me.s.cell, o.cell >>> 0);
       const at = inView && o?.cell ? toGlobal(o.cell, o.x, o.y) : null;
       let w = this.followerWatch.get(g);
@@ -6129,7 +6173,7 @@ export class AgentApi {
   private noteFellowPlaces(now: number): void {
     const fs = this.host.fellows?.() ?? [];
     for (const f of fs) {
-      const o = this.host.object(f.guid);
+      const o = this.hostObject(f.guid);
       const g = f.guid >>> 0;
       const prev = this.fellowPlaces.get(g);
       // Gone from your client a moment after standing beside a portal: they went through it (notePortalTaken).
@@ -6465,34 +6509,55 @@ export class AgentApi {
   /** Nearby world objects, nearest first (carried/contained ones excluded). */
   /** `hidden` collects the creatures left out only for standing in a dungeon room yours can't see (observe's `unseen`). */
   nearby(radius = 60, filter?: string, hidden?: AgentObject[]): AgentObject[] {
+    const f = filter?.toLowerCase();
+    const out: AgentObject[] = [];
+    // Each its own copy: a look marks them (attackingYou, comingAtYou) and its reader keeps them.
+    for (const e of this.readScope(() => this.near())) {
+      const d = e.d;
+      if (d.dist > radius) continue;
+      if (f && !d.name.toLowerCase().includes(f) && d.kind !== f) continue;
+      const at = this.nearPlace(e);
+      if (at === 'here') out.push({ ...d });
+      else if (at === 'unseen') hidden?.push({ ...d });
+    }
+    return out;
+  }
+  /** Everything {@link nearby} picks from, nearest first, described once per read scope. */
+  private near(): NearEntry[] {
+    const m = this.readMemo;
+    return m ? (m.near ??= this.readNear()) : this.readNear();
+  }
+  private readNear(): NearEntry[] {
     const me = this.me();
     if (!me) return [];
     const carried = this.host.carriedGuids();
-    const f = filter?.toLowerCase();
-    const out: AgentObject[] = [];
-    for (const o of this.host.objects()) {
+    const out: NearEntry[] = [];
+    for (const o of this.hostObjects()) {
       if (o.guid === me.s.guid || carried.has(o.guid) || o.wielderId || o.containerId) continue;
       // Released by the client (out of the server's update range): where it was, not where it is (BUG.ghost-objects).
       if (this.released(o)) continue;
       const d = this.describe(o, me);
-      if (!d || d.dist > radius) continue;
-      if (f && !d.name.toLowerCase().includes(f) && d.kind !== f) continue;
-      // A creature or player outside the server's update range is only its last-known position: the client keeps it,
-      // but nothing moves it any more (a fellow 430 m off read 212 m, 2026-10-10).
-      if ((o.itemType & IT.Creature) && o.cell && !inUpdateRange(me.s.cell, o.cell)) continue;
-      // Or in another landblock with a dungeon cell on either side: ACE gives a dungeon landblock no adjacent ones
-      // (LandblockManager.GetAdjacentIDs) and a sealed cell sees only its own landblock's (VisibleCells), so nothing
-      // moves it any more. Arcanist, just through the Aerbax Haven portal (0x029F), read "Claude Bulwark 213 m S" for
-      // Bulwark's last spot in the Laboratory, 0x029E, the next landblock on the grid (2026-10-18 18:56Z).
-      if ((o.itemType & IT.Creature) && o.cell && this.sealedApart(me.s.cell, o.cell)) continue;
-      // Likewise a creature in a dungeon cell out of sight of yours that the server has stopped placing: its place is
-      // stale. One the server placed a moment ago is where it is: a fellow walking beside Bulwark in Holtburg Dungeon read
-      // "out of sight (was 0 m away)" crossing 0x01F60269, whose VisibleCells lack the cell he stood in (2026-10-12).
-      if ((o.itemType & IT.Creature) && o.cell && !this.heardLately(o) && this.host.cellSees?.(me.s.cell, o.cell) === false) { hidden?.push(d); continue; }
-      out.push(d);
+      if (!d) continue;
+      out.push({ d, o, myCell: me.s.cell });
     }
-    hidden?.sort((a, b) => a.dist - b.dist);
-    return out.sort((a, b) => a.dist - b.dist);
+    return out.sort((a, b) => a.d.dist - b.d.dist);
+  }
+  /** Whether a creature's place is where it is now ('here'), where it was last ('stale'), or a room yours can't see ('unseen'). */
+  private nearPlace(e: NearEntry): 'here' | 'stale' | 'unseen' { return (e.at ??= this.placeSeen(e.o, e.myCell)); }
+  private placeSeen(o: AgentHostObject, myCell: number): 'here' | 'stale' | 'unseen' {
+    if (!(o.itemType & IT.Creature) || !o.cell) return 'here';
+    // A creature or player outside the server's update range is only its last-known position: the client keeps it,
+    // but nothing moves it any more (a fellow 430 m off read 212 m, 2026-10-10).
+    if (!inUpdateRange(myCell, o.cell)) return 'stale';
+    // Or in another landblock with a dungeon cell on either side: ACE gives a dungeon landblock no adjacent ones
+    // (LandblockManager.GetAdjacentIDs) and a sealed cell sees only its own landblock's (VisibleCells), so nothing
+    // moves it any more. Arcanist, just through the Aerbax Haven portal (0x029F), read "Claude Bulwark 213 m S" for
+    // Bulwark's last spot in the Laboratory, 0x029E, the next landblock on the grid (2026-10-18 18:56Z).
+    if (this.sealedApart(myCell, o.cell)) return 'stale';
+    // Likewise a creature in a dungeon cell out of sight of yours that the server has stopped placing: its place is
+    // stale. One the server placed a moment ago is where it is: a fellow walking beside Bulwark in Holtburg Dungeon read
+    // "out of sight (was 0 m away)" crossing 0x01F60269, whose VisibleCells lack the cell he stood in (2026-10-12).
+    return !this.heardLately(o) && this.host.cellSees?.(myCell, o.cell) === false ? 'unseen' : 'here';
   }
 
   /**
@@ -6795,7 +6860,7 @@ export class AgentApi {
   }
 
   observe(opts: ObserveOptions = {}, lean = false): AgentObservation {
-    return this.seeingOnce(() => this.observeNow(opts, lean));
+    return this.seeingOnce(() => this.readScope(() => this.observeNow(opts, lean)));
   }
 
   private observeNow(opts: ObserveOptions, lean: boolean): AgentObservation {
@@ -7075,7 +7140,7 @@ export class AgentApi {
    */
   private wieldRequirements(ints: Record<number, number>): Array<{ text: string; met?: boolean }> {
     const out: Array<{ text: string; met?: boolean }> = [];
-    const skills = this.host.skillList?.() ?? [];
+    const skills = this.skillList();
     const skillName = (id: number): string => skills.find((k) => k.id === id)?.name ?? APPRAISAL_SKILL_NAMES[id] ?? `skill ${id}`;
     for (const [rId, sId, dId] of [[158, 159, 160], [270, 271, 272], [273, 274, 275], [276, 277, 278]] as const) {
       const req = ints[rId]; const what = ints[sId] ?? 0; const diff = ints[dId];
@@ -8541,9 +8606,9 @@ export class AgentApi {
   }
 
   /** Your pets the client holds. */
-  private myPets(): AgentHostObject[] {
-    const me = (this.host.self()?.guid ?? 0) >>> 0;
-    return me ? [...this.host.objects()].filter((o) => o.petOwner !== undefined && o.petOwner >>> 0 === me) : [];
+  private myPets(objects: Iterable<AgentHostObject> = this.hostObjects()): AgentHostObject[] {
+    const me = (this.selfNow()?.guid ?? 0) >>> 0;
+    return me ? [...objects].filter((o) => o.petOwner !== undefined && o.petOwner >>> 0 === me) : [];
   }
 
   private async useNow(g: number, name: string, opts: { flee?: boolean }, target0: AgentHostObject | null, began: { seq: number; cell: number; at?: number }): Promise<AgentResult> {
@@ -22272,9 +22337,17 @@ export class AgentApi {
    */
   tick(marks?: AgentTickMarks): void {
     this.ticking = true;
+    this.tickMs.fill(0);
     try { this.seeingOnce(() => this.tickNow(marks)); } finally { this.ticking = false; }
+    marks?.agentEnd?.(this.tickMs);
     this.tellPace();
   }
+
+  /** The last tick's ms by part, the routine's left out (telemetry/MainThreadCost.ts AGENT_PHASES order); zeros when idle. */
+  readonly tickMs = new Float64Array(AGENT_PHASES.length);
+  private tickLap = 0;
+  /** The time since the last lap belongs to `phase` (the routine engine's tick clock). */
+  private lap(phase: number): void { const t = this.routine.tickClock(); this.tickMs[phase] += t - this.tickLap; this.tickLap = t; }
 
   private tickNow(marks?: AgentTickMarks): void {
     this.planning = null;
@@ -22288,6 +22361,7 @@ export class AgentApi {
     marks?.routineStart();
     this.routine.tick();
     marks?.routineEnd(this.routine.tickMs);
+    this.tickLap = this.routine.tickClock();
     const now = this.host.now();
     const t = this.task;
     // Death ends whatever you were doing: a walk or use must not carry on after the respawn.
@@ -22314,6 +22388,7 @@ export class AgentApi {
     }
     // Whatever moved the body this look (the task, the routine, a held key), it never runs into a portal it wasn't sent to.
     this.enforcePortalSentinel(now, true);
+    this.lap(AGENT_PHASE.task);
     const s = this.selfNow();
     if (s && s.cell && now - this.lastTraceAt >= 500) {
       this.lastTraceAt = now;
@@ -22384,12 +22459,18 @@ export class AgentApi {
       this.watchSupplies(now, s);
     }
     for (const g of [this.attackTarget, this.watchedTarget]) if (g && this.host.isDying(g)) this.dyingSeen.add(g);
-    this.sampleCreatures(now);
-    this.watchLockedDoors(now);
-    this.noteBuffKinds(now);
-    this.noteFellowFights(now);
-    this.noteFellowPlaces(now);
-    this.noteFollowers(now);
+    this.lap(AGENT_PHASE.self);
+    // Looking and noting only (nothing is acted on here), so one read scope; the objects it read are the list below.
+    const objects = this.readScope(() => {
+      this.sampleCreatures(now);
+      this.watchLockedDoors(now);
+      this.noteBuffKinds(now);
+      this.noteFellowFights(now);
+      this.noteFellowPlaces(now);
+      this.noteFollowers(now);
+      return [...this.hostObjects()];
+    });
+    this.lap(AGENT_PHASE.watch);
     // Object arrivals/departures, by diffing the client's object list (no hook into its single-slot callbacks).
     const seen = new Map<number, string>();
     const fresh: AgentHostObject[] = [];
@@ -22397,7 +22478,7 @@ export class AgentApi {
     const placesWere = this.placesInView;
     this.placesInView = new Map();
     const lostNow = new Set<number>();
-    for (const o of this.host.objects()) {
+    for (const o of objects) {
       seen.set(o.guid, o.name);
       if (o.lost && (o.itemType & IT.Creature)) lostNow.add(o.guid >>> 0);
       if (this.known && !this.known.has(o.guid)) fresh.push(o);
@@ -22423,7 +22504,7 @@ export class AgentApi {
       }
       if (this.places.has(o.guid)) this.placesInView.set(o.guid, !!o.lost);
     }
-    this.notePets(now);
+    this.notePets(now, objects);
     if (this.known) {
       const carried = fresh.length ? this.host.carriedGuids() : new Set<number>();
       for (const o of fresh) if (!carried.has(o.guid)) this.objectAdded(o);
@@ -22532,6 +22613,7 @@ export class AgentApi {
     }
     if (screen !== 'world') this.notInWorldAt = this.host.now();
     this.watchArrivalHeld(screen);
+    this.lap(AGENT_PHASE.objects);
   }
 
   /** How long the server had held your arrival at the last tick, once said (ms); null = not said. */

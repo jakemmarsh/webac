@@ -61,6 +61,20 @@ export const ROUTINE_PHASES = [
 export type RoutinePhase = typeof ROUTINE_PHASES[number];
 export const ROUTINE_PHASE: { readonly [K in RoutinePhase]: number } = Object.fromEntries(ROUTINE_PHASES.map((p, i) => [p, i])) as { [K in RoutinePhase]: number };
 
+/**
+ * TELEM.window-automation-parts (2027-01-01) — the 'agent' phase split the same way (AgentApi.tickMs). Production: a
+ * player's routine in a camp of 190 creatures, 74-118 s of every 900 s in 'agent' beside 78-263 s in 'routine', and a
+ * local crowd of the same size a tenth of that: the page's own report has to say which part it is.
+ */
+export const AGENT_PHASES = [
+  'task',     // the running task's step (a walk, an attack, a use) and the portal sentinel after it
+  'self',     // your own state: the trace, vitals, hazards, supplies
+  'watch',    // creatures sampled, doors, buffs, fellows, followers
+  'objects',  // the object list diffed: arrivals, departures, places, corpses; dialogs, the screen
+] as const;
+export type AgentPhase = typeof AGENT_PHASES[number];
+export const AGENT_PHASE: { readonly [K in AgentPhase]: number } = Object.fromEntries(AGENT_PHASES.map((p, i) => [p, i])) as { [K in AgentPhase]: number };
+
 /** A phase this long makes its frame a slow one (FramePhaseTimer.slowFrame), remembered this long. */
 export const SLOW_PHASE_MS = 100;
 export const SLOW_PHASE_WINDOW_MS = 2000;
@@ -71,6 +85,8 @@ export class FramePhaseTimer {
   readonly frameMs = new Float64Array(FRAME_PHASES.length);
   /** This frame's routine time by part (ROUTINE_PHASES order; inside frameMs[PHASE.routine]); valid until the next begin(). */
   readonly routineMs = new Float64Array(ROUTINE_PHASES.length);
+  /** This frame's agent tick by part (AGENT_PHASES order; inside frameMs[PHASE.agent]); valid until the next begin(). */
+  readonly agentMs = new Float64Array(AGENT_PHASES.length);
   /** Frames begun so far: a reader sampling frameMs once per animation frame (tools/measure-perf.ts) tells a new frame from one it already counted. */
   frames = 0;
   private last = 0;
@@ -80,6 +96,7 @@ export class FramePhaseTimer {
     this.frames++;
     this.frameMs.fill(0);
     this.routineMs.fill(0);
+    this.agentMs.fill(0);
     this.last = at;
   }
 
@@ -87,6 +104,12 @@ export class FramePhaseTimer {
   addRoutine(ms: ArrayLike<number>): void {
     const n = Math.min(ms.length, this.routineMs.length);
     for (let i = 0; i < n; i++) { const v = ms[i]; if (v > 0 && Number.isFinite(v)) this.routineMs[i] += v; }
+  }
+
+  /** An agent tick's ms by part (AgentApi.tickMs), added to this frame's. */
+  addAgent(ms: ArrayLike<number>): void {
+    const n = Math.min(ms.length, this.agentMs.length);
+    for (let i = 0; i < n; i++) { const v = ms[i]; if (v > 0 && Number.isFinite(v)) this.agentMs[i] += v; }
   }
 
   /** The time since the previous mark (or begin) belongs to `phase`. */
@@ -120,9 +143,10 @@ export class FramePhaseTimer {
 
 /**
  * Told just before and after the routine engine's tick inside the agent API's tick (AgentApi.tick). `routineEnd`
- * gets that tick's ms by part (ROUTINE_PHASES order: RoutineEngine.tickMs).
+ * gets that tick's ms by part (ROUTINE_PHASES order: RoutineEngine.tickMs); `agentEnd`, at the tick's end, the rest of
+ * it by part (AGENT_PHASES order: AgentApi.tickMs).
  */
-export interface AgentTickMarks { routineStart(): void; routineEnd(ms?: ArrayLike<number>): void }
+export interface AgentTickMarks { routineStart(): void; routineEnd(ms?: ArrayLike<number>): void; agentEnd?(ms: ArrayLike<number>): void }
 
 /** Which part of the automation tick threw (timedAgentTick's `fault`). */
 export type AgentTickPart = 'agent' | 'ub' | 'mag';
@@ -131,7 +155,8 @@ export type AgentTickPart = 'agent' | 'ub' | 'mag';
  * The frame's automation tick (main.ts agentFrameTick), each part marked into its own phase: the agent API's tick
  * ('agent', with the routine engine's share inside it as 'routine'), UtilityBelt's ('ub', only where /ub runs) and
  * Mag-Tools' ('mag'). Time before the call is marked by the caller. `routineParts`: the routine tick's ms by part
- * (ROUTINE_PHASES), as the routine engine measured it (FramePhaseTimer.addRoutine).
+ * (ROUTINE_PHASES), as the routine engine measured it (FramePhaseTimer.addRoutine); `agentParts`: the rest of the agent
+ * tick's (AGENT_PHASES, FramePhaseTimer.addAgent).
  *
  * A part that throws is handed to `fault` and the next part still runs; nothing leaves this call. Before
  * BUG.routine-partial-profile-crash (2026-11-09) a throw here left frameStep, so every tick that threw skipped the
@@ -147,6 +172,7 @@ export function timedAgentTick(
   mark: (phase: number) => void,
   fault: (part: AgentTickPart, e: unknown) => void = () => {},
   routineParts?: (ms: ArrayLike<number>) => void,
+  agentParts?: (ms: ArrayLike<number>) => void,
 ): void {
   const guard = (part: AgentTickPart, f: () => void): void => {
     try { f(); } catch (e) { try { fault(part, e); } catch { /* the reporter's fault stays its own */ } }
@@ -154,6 +180,7 @@ export function timedAgentTick(
   guard('agent', () => parts.agent.tick({
     routineStart: () => mark(PHASE.agent),
     routineEnd: (ms) => { mark(PHASE.routine); if (ms && routineParts) routineParts(ms); },
+    ...(agentParts ? { agentEnd: agentParts } : {}),
   }));
   mark(PHASE.agent);
   if (parts.ubOn) guard('ub', () => parts.ub?.tick());

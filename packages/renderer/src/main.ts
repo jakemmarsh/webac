@@ -145,7 +145,7 @@ import { NO_AUTOMATION_POLICY, ServerAutomationPolicy, gateAgentSurface, pluginC
 import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
 import { agentBurdenPercent, agentBurdenText } from './agent/burdenLine.js';
-import { publicDescFields, rememberAppraisal } from './agent/inventoryRow.js';
+import { publicDescFields, rememberAppraisal, slotNames } from './agent/inventoryRow.js';
 import { creatureVitals, noteStatUpdate, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { weaponAuras, withSpellsOnItem } from './agent/ownFigures.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
@@ -8994,7 +8994,7 @@ async function main() {
   /** Between two agent ticks: a walk standing to plan plans on (AgentApi.planOn). */
   let agentPlanOn: ((frameMs: number) => void) | null = null;
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
-  let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
+  let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void, agentParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -19284,7 +19284,6 @@ async function main() {
         carriedGuids: carried,
         inventory: () => {
           const packName = (id: number): string => (!id || id === aceCharGuid ? 'main pack' : playerState.inventory.getItem(id)?.name ?? `pack #${id.toString(16)}`);
-          const slotNames = (mask: number): string => Object.entries(EquipMask).filter(([, v]) => typeof v === 'number' && v && (v & (v - 1)) === 0 && (mask & v)).map(([k]) => k).join('+');
           // ACE ItemType bits (the automation's planners tell weapons, missile launchers and casters apart by them).
           const typeBits = (id: number): number | undefined => playerState.inventory.getItem(id)?.itemType ?? serverObjectManager?.getObject(id)?.itemType;
           // AmmoType from the public description (launchers and ammunition; the macro matches them by it).
@@ -20060,7 +20059,7 @@ async function main() {
         const err = e as Error | null;
         errorReporter?.report('error', `automation ${part} tick: ${String(err?.message ?? e)}`, { stack: err?.stack ?? null });
       };
-      agentFrameTick = (mark, routineParts) => timedAgentTick({ agent: agentApi, ub: ubRuntime, ubOn: gameUI.automationAvailable, mag: magTools }, mark, agentTickFault, routineParts);
+      agentFrameTick = (mark, routineParts, agentParts) => timedAgentTick({ agent: agentApi, ub: ubRuntime, ubOn: gameUI.automationAvailable, mag: magTools }, mark, agentTickFault, routineParts, agentParts);
       agentPlanOn = (frameMs) => { try { agentApi.planOn(frameMs); } catch (e) { agentTickFault('agent', e); } };
       // The routine engine catches its own step's faults (it stops the run and says why in chat); reported the same way.
       agentApi.routine.onFault = (e) => agentTickFault('routine', e);
@@ -21836,6 +21835,8 @@ async function main() {
   const frameMark = (phase: number): void => framePhases.mark(phase);
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);
+  /** TELEM.window-automation-parts — the rest of the agent tick's (AGENT_PHASES). */
+  const frameAgentParts = (ms: ArrayLike<number>): void => framePhases.addAgent(ms);
 
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
@@ -21849,7 +21850,7 @@ async function main() {
     if (draw) { updateNametags(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
-    if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
+    if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts, frameAgentParts); }
     else if (agentPlanOn) { agentPlanOn(Math.max(0, now - lastTime)); framePhases.mark(PHASE.agent); }
     // BUG.nametag-assess-burst: at most one background appraisal a frame, UB Assessor's pace (BackgroundAppraisal.ts).
     backgroundAppraisals.pump(now);
@@ -23076,7 +23077,7 @@ async function main() {
     });
     // RELEASE.first-minute — counters only (WorldReporter.frame); the world counts as drawn once no portal space covers it.
     const frameWorkMs = performance.now() - workStart;
-    worldReporter?.step(draw, frameWorkMs, framePhases.frameMs); // TELEM.page-behind
+    worldReporter?.step(draw, frameWorkMs, framePhases.frameMs, framePhases.routineMs, framePhases.agentMs); // TELEM.page-behind
     if (draw) worldReporter?.frame(now, gameStarted && !gameUI.portalSpaceCovering, frameWorkMs, framePhases.frameMs, framePhases.routineMs);
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).

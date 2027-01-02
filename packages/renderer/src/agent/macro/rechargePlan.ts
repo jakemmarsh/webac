@@ -42,6 +42,7 @@ import {
 import type { RechargeMark } from './attackStarve.ts';
 import { itemSpellId, mustWield, outOfMana, useRequirementProblem } from './itemUse.ts';
 import { pctBelowText } from '../format.ts';
+import { indexSettings, type SettingsIndex } from './settingsIndex.ts';
 
 export type Vital = 'health' | 'stamina' | 'mana';
 export const VITALS: readonly Vital[] = ['health', 'stamina', 'mana'];
@@ -239,17 +240,15 @@ export function buildRechargeFamilies(spellTable: { spells: Map<number, { name: 
 
 // ── settings ──
 
-function setting(settings: RechargeInput['settings'], name: string): string | number | boolean {
+function setting(settings: SettingsIndex, name: string): string | number | boolean {
   const want = name.toLowerCase();
-  for (const [k, v] of Object.entries(settings)) {
-    if (k.toLowerCase() === want || vtOption(k)?.name.toLowerCase() === want) return vtStoredValue(name, v);
-  }
+  if (settings.has(want)) return vtStoredValue(name, settings.get(want)!);
   const d = vtOption(name)?.default;
   if (d === undefined) throw new Error(`unknown VTank option ${name}`);
   return d;
 }
-const num = (s: RechargeInput['settings'], n: string): number => Number(setting(s, n));
-const bool = (s: RechargeInput['settings'], n: string): boolean => setting(s, n) === true;
+const num = (s: SettingsIndex, n: string): number => Number(setting(s, n));
+const bool = (s: SettingsIndex, n: string): boolean => setting(s, n) === true;
 
 const VITAL_SUFFIX: Record<Vital, string> = { health: 'HitP', stamina: 'Stam', mana: 'Mana' };
 
@@ -373,6 +372,7 @@ const fmt = (n: number): string => `${Math.round(n)}%`;
 
 interface Ctx {
   input: RechargeInput;
+  settings: SettingsIndex;
   threshold: number; // SpellDiffExcessThreshold-Hunt
 }
 
@@ -428,7 +428,8 @@ const boosts = (it: PlanItem, v: Vital): boolean => it.ints?.[PropertyInt.Booste
 const LAST_RESORT_KIT_CHANCE = 0.5;
 
 function bestKit(ctx: Ctx, v: Vital, useStance: Stance, lastResort = false): { item: PlanItem; chance: number } | null {
-  const { consumables, skills, vitals, settings } = ctx.input;
+  const { consumables, skills, vitals } = ctx.input;
+  const { settings } = ctx;
   const healing = skills.find((k) => k.id === SkillId.Healing);
   const missing = vitals[v].max - vitals[v].cur;
   const floor = num(settings, 'MinimumHealKitSuccessChance') / 100;
@@ -470,7 +471,7 @@ function drainToHealth(ctx: Ctx, kind: 'stam-to-health' | 'mana-to-health'): { s
   const heal = bestSource(ctx, 'heal', true);
   const healGain = heal ? boostGain(heal.fam) : 0;
   const multName = kind === 'stam-to-health' ? 'StaminaToHealthMultiplier' : 'ManaToHealthMultiplier';
-  const mult = num(ctx.input.settings, multName);
+  const mult = num(ctx.settings, multName);
   if (gain < healGain * mult) return null;
   return { source: pick, why: `${sourceName(pick)} gives ~${gain} vs heal ~${healGain} × ${multName} ${mult}` };
 }
@@ -491,7 +492,8 @@ function itemAction(item: PlanItem, fam: RechargeFamily, why: string, target?: n
 }
 
 function tryRow(ctx: Ctx, r: RechargeRow, why: string, lastResort = false): RechargeAction | null {
-  const { stance, settings } = ctx.input;
+  const { stance } = ctx.input;
+  const { settings } = ctx;
   const castOrStance = (c: { source: Source; why: string } | null): RechargeAction | null => {
     if (!c) return null;
     const w = `${why}: ${r.handler} (${c.why})`;
@@ -521,7 +523,8 @@ function tryRow(ctx: Ctx, r: RechargeRow, why: string, lastResort = false): Rech
 }
 
 function helperAction(ctx: Ctx): RechargeAction | null {
-  const { fellows, settings, stance } = ctx.input;
+  const { fellows, stance } = ctx.input;
+  const { settings } = ctx;
   if (!fellows?.length || !bool(settings, 'DoHelp')) return null;
   for (const v of VITALS) {
     const at = num(settings, `Recharge-Helper-${VITAL_SUFFIX[v]}`);
@@ -555,12 +558,14 @@ const REGULAR_KIND: Record<Vital, RechargeKind> = { health: 'heal', stamina: 're
 /** The best self spell of `spells` that restores a vital, within your skill; null: none. */
 export function restoringSpell(v: Vital, input: Pick<RechargeInput, 'spells' | 'skills' | 'settings' | 'rechargeFamilies'>): PlanSpell | null {
   const full: RechargeInput = { ...input, vitals: { health: { cur: 0, max: 0 }, stamina: { cur: 0, max: 0 }, mana: { cur: 0, max: 0 } }, stance: 'magic', hasTarget: false, consumables: [] };
-  return bestSpell({ input: full, threshold: num(input.settings, 'SpellDiffExcessThreshold-Hunt') }, REGULAR_KIND[v], true)?.spell ?? null;
+  const settings = indexSettings(input.settings);
+  return bestSpell({ input: full, settings, threshold: num(settings, 'SpellDiffExcessThreshold-Hunt') }, REGULAR_KIND[v], true)?.spell ?? null;
 }
 
 /** The next recharge step, or null when every vital is above its level and no fellow needs help. */
 export function planRecharge(input: RechargeInput): RechargeAction | null {
-  const ctx: Ctx = { input, threshold: num(input.settings, 'SpellDiffExcessThreshold-Hunt') };
+  const settings = indexSettings(input.settings);
+  const ctx: Ctx = { input, settings, threshold: num(settings, 'SpellDiffExcessThreshold-Hunt') };
   const magic = input.stance === 'magic';
   for (const v of VITALS) {
     const value = input.vitals[v];
@@ -570,8 +575,8 @@ export function planRecharge(input: RechargeInput): RechargeAction | null {
     // (NoTarg), so it recharges below whichever is higher (INF: "Top-off" raises the bar, it doesn't lower it).
     const norm = `Recharge-Norm-${VITAL_SUFFIX[v]}`;
     const top = `Recharge-NoTarg-${VITAL_SUFFIX[v]}`;
-    const name = input.hasTarget || num(input.settings, norm) >= num(input.settings, top) ? norm : top;
-    const level = num(input.settings, name);
+    const name = input.hasTarget || num(settings, norm) >= num(settings, top) ? norm : top;
+    const level = num(settings, name);
     // Recharge boost: within RechargeBoostAmount points of the level (and not full) still counts.
     const boost = magic ? Math.max(0, input.boost ?? 0) : 0;
     const boosted = p >= level && boost > 0 && value.cur < value.max && value.cur < (level / 100) * value.max + boost;

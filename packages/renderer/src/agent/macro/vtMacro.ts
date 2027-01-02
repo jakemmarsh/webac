@@ -1203,13 +1203,15 @@ export class VtMacro {
     const t = this.now();
     for (const [g, u] of this.usedStones) {
       const d = this.api.itemData(g);
-      if (!this.api.inventory().some((i) => i.guid === g) || (d && !(sameExam(d, u.data) && (d.int[107] ?? 0) === u.mana))) this.usedStones.delete(g);
+      if (!this.api.carriedRows().some((i) => i.guid === g) || (d && !(sameExam(d, u.data) && (d.int[107] ?? 0) === u.mana))) this.usedStones.delete(g);
       else if (!u.asked && t - u.at >= 2000) { u.asked = true; void this.api.appraise(g, { quiet: true }); }
       else if (u.asked && t - u.at >= 15_000) { u.at = t; u.asked = false; }
     }
     // After a use, the worn items are looked at again (2 s on) before anything else is used.
     if (this.now() - this.manaUsedAt < 4000) return null;
-    const worn = this.api.inventory().filter((i) => i.where === 'equipped');
+    // Ids and names only: this runs twice a second for every player with the macro off (PERF.routine-steady-cost-crowd:
+    // describing the whole pack for it, each item's examination and your skills, was most of the stand-by upkeep).
+    const worn = this.api.carriedRows().filter((i) => i.where === 'equipped');
     if (this.now() - this.manaLookAt > 90_000) { this.manaLookAt = this.now(); for (const w of worn) void this.api.appraise(w.guid, { quiet: true }); }
     // "At or below" the percentage (VTank's RefillWornMana-Item-ManaPercent).
     const off = this.spellsOffNote();

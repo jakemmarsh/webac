@@ -6,7 +6,7 @@
  * the page was doing instead: drawing, the routine, the messages themselves, or something outside our frame. These are
  * running totals (a few additions a frame); a report carries the difference since the last one.
  */
-import { FRAME_PHASES, type FramePhase } from './MainThreadCost.js';
+import { AGENT_PHASES, FRAME_PHASES, ROUTINE_PHASES, type AgentPhase, type FramePhase, type RoutinePhase } from './MainThreadCost.js';
 import { WindowCap } from './WindowCap.js';
 
 /** The part of a HandlerMeter this reads: running totals, never reset. */
@@ -32,10 +32,13 @@ export interface WindowLoad {
   winStreamMs: number;
   /** The window's largest frame phases, whole ms in all (MainThreadCost FRAME_PHASES). */
   winPhaseMs: Partial<Record<FramePhase, number>>;
+  /** TELEM.window-automation-parts: the routine's and the agent tick's time in the window by part, whole ms, largest first. */
+  winRoutineMs: Partial<Record<RoutinePhase, number>>;
+  winAgentMs: Partial<Record<AgentPhase, number>>;
 }
 export const WINDOW_PHASES_MAX = 5;
 
-interface Totals { at: number; frames: number; frameMs: number; steps: number; stepMs: number; msgs: number; netMs: number; streamMs: number; phases: Float64Array }
+interface Totals { at: number; frames: number; frameMs: number; steps: number; stepMs: number; msgs: number; netMs: number; streamMs: number; phases: Float64Array; routine: Float64Array; agent: Float64Array }
 
 export class PageLoad {
   private frames = 0;
@@ -43,15 +46,22 @@ export class PageLoad {
   private steps = 0;
   private stepMs = 0;
   private readonly phases = new Float64Array(FRAME_PHASES.length);
+  private readonly routine = new Float64Array(ROUTINE_PHASES.length);
+  private readonly agent = new Float64Array(AGENT_PHASES.length);
   private net: PageCostMeter | null = null;
   private stream: PageCostMeter | null = null;
 
   setMeters(net: PageCostMeter, stream: PageCostMeter): void { this.net = net; this.stream = stream; }
 
-  /** frameStep ended: `drawn` or the background beat's, its ms, and its ms per phase (FRAME_PHASES order). */
-  step(drawn: boolean, ms: number, phaseMs: ArrayLike<number>): void {
+  /**
+   * frameStep ended: `drawn` or the background beat's, its ms, and its ms per phase (FRAME_PHASES order), the routine's
+   * per part (ROUTINE_PHASES) and the agent tick's (AGENT_PHASES).
+   */
+  step(drawn: boolean, ms: number, phaseMs: ArrayLike<number>, routineMs?: ArrayLike<number>, agentMs?: ArrayLike<number>): void {
     if (drawn) { this.frames++; this.frameMs += ms; } else { this.steps++; this.stepMs += ms; }
     for (let i = 0; i < this.phases.length; i++) this.phases[i] += phaseMs[i];
+    if (routineMs) for (let i = 0; i < this.routine.length; i++) this.routine[i] += routineMs[i];
+    if (agentMs) for (let i = 0; i < this.agent.length; i++) this.agent[i] += agentMs[i];
   }
 
   get messages(): number { return this.net?.pageCalls ?? 0; }
@@ -66,20 +76,24 @@ export class PageLoad {
     return {
       at, frames: this.frames, frameMs: this.frameMs, steps: this.steps, stepMs: this.stepMs,
       msgs: this.messages, netMs: this.net?.pageMs ?? 0, streamMs: this.stream?.pageMs ?? 0, phases: this.phases.slice(),
+      routine: this.routine.slice(), agent: this.agent.slice(),
     };
   }
 
   since(m: Totals, at: number): WindowLoad {
     const r = (v: number): number => Math.max(0, Math.round(v));
-    const phases = FRAME_PHASES.map((p, i) => [p, r(this.phases[i] - m.phases[i])] as const)
-      .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, WINDOW_PHASES_MAX);
+    const largest = <K extends string>(names: readonly K[], now: Float64Array, then: Float64Array): Partial<Record<K, number>> =>
+      Object.fromEntries(names.map((p, i) => [p, r(now[i] - then[i])] as const)
+        .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, WINDOW_PHASES_MAX)) as Partial<Record<K, number>>;
     return {
       winMs: r(at - m.at),
       winFrames: this.frames - m.frames, winFrameMs: r(this.frameMs - m.frameMs),
       winSteps: this.steps - m.steps, winStepMs: r(this.stepMs - m.stepMs),
       winNetMsgs: this.messages - m.msgs, winNetMs: r((this.net?.pageMs ?? 0) - m.netMs),
       winStreamMs: r((this.stream?.pageMs ?? 0) - m.streamMs),
-      winPhaseMs: Object.fromEntries(phases),
+      winPhaseMs: largest(FRAME_PHASES, this.phases, m.phases),
+      winRoutineMs: largest(ROUTINE_PHASES, this.routine, m.routine),
+      winAgentMs: largest(AGENT_PHASES, this.agent, m.agent),
     };
   }
 }

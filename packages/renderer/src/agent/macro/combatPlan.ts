@@ -32,6 +32,7 @@ import { debuffSources, type DebuffSource, type DebuffSpellInfo } from './itemDe
 import { planDrain, type DrainRow } from './drainPlan.ts';
 import { useRequirementProblem } from './itemUse.ts';
 import { straightDist } from './monsterRange.ts';
+import { indexSettings, type SettingsIndex } from './settingsIndex.ts';
 
 export interface CombatMonster {
   guid: number; name: string;
@@ -446,12 +447,51 @@ function mlmTruthy(v: MlmValue): boolean {
 
 // ─── Settings ───────────────────────────────────────────────────────────────
 
+/**
+ * PERF.routine-steady-cost-crowd (2027-01-02) — what one plan has worked out already, shared by every monster it looks
+ * at: the settings, your best spell of a family, the element a row's damage means against a kind of monster, the
+ * Items-tab items you carry, the debuffs cast at each monster. Each depends only on the plan's input, which no planner
+ * changes, and lives for that one call of an exported planner (planned): the next plan starts with none of it, whatever
+ * changed between (a setting, your spells, a wielded item, a debuff landing).
+ */
+interface PlanReads {
+  input: CombatInput;
+  settings: SettingsIndex | null;
+  /** Your skill in a school, by its name as asked for. */
+  schools: Map<string, PlanSkill | undefined>;
+  /** The spells of a family you can cast, by DebuffSelectionMethod's rule or the plain one (castableSpells). */
+  castable: Map<CombatFamily, PlanSpell[]>;
+  castableDebuffs: Map<CombatFamily, PlanSpell[]>;
+  best: Map<CombatFamily, PlanSpell | null>;
+  /** resolveElement's answer by weapon, then damage and the monster's name. */
+  elements: Map<PlanItem | undefined, Map<string, CombatElement | null>>;
+  listed: PlanItem[] | null;
+  /** The same without the items held back as debuff sources (debuffItemHeld). */
+  listedForDebuffs: PlanItem[] | null;
+  consumables: PlanItem[] | null;
+  castAt: Map<number, CombatInput['castLog']> | null;
+}
+let reads: PlanReads | null = null;
+function planned<T>(input: CombatInput, plan: () => T): T {
+  if (reads?.input === input) return plan();
+  const outer = reads;
+  reads = { input, settings: null, schools: new Map(), castable: new Map(), castableDebuffs: new Map(), best: new Map(), elements: new Map(), listed: null, listedForDebuffs: null, consumables: null, castAt: null };
+  try { return plan(); } finally { reads = outer; }
+}
+/** The running plan's reads, when `input` is its input. */
+const readsOf = (input: CombatInput): PlanReads | null => (reads?.input === input ? reads : null);
+/** `make()`, kept in `memo` by `key` (no memo: made each time). */
+function kept<K, V>(memo: Map<K, V> | undefined, key: K, make: () => V): V {
+  if (!memo) return make();
+  let v = memo.get(key);
+  if (v === undefined && !memo.has(key)) memo.set(key, (v = make()));
+  return v as V;
+}
+
 function setting(settings: Record<string, string | number | boolean>, name: string): string | number | boolean {
+  const index = reads?.input.settings === settings ? (reads.settings ??= indexSettings(settings)) : indexSettings(settings);
   const want = name.toLowerCase();
-  for (const [k, v] of Object.entries(settings)) {
-    if (k.toLowerCase() === want || vtOption(k)?.name.toLowerCase() === want) return v;
-  }
-  return vtOption(name)?.default ?? 0;
+  return index.has(want) ? index.get(want)! : vtOption(name)?.default ?? 0;
 }
 const numSetting = (s: CombatInput['settings'], name: string): number => { const v = setting(s, name); return typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : Number(v) || 0; };
 const boolSetting = (s: CombatInput['settings'], name: string): boolean => { const v = setting(s, name); return v === true || v === 1 || (typeof v === 'string' && /^(true|1)$/i.test(v)); };
@@ -460,7 +500,10 @@ const boolSetting = (s: CombatInput['settings'], name: string): boolean => { con
 
 interface Candidate {
   m: CombatMonster; row: VtMonsterRow;
-  /** A debuff of its row is due on it (nextDebuff). */
+  /** The weapon its row fights with (rowWeapon). */
+  weapon: PlanItem | undefined;
+  /** The debuff of its row due on it (nextDebuff), and whether there is one. */
+  debuff: DueDebuff | null;
   needsDebuff: boolean;
   /** VTank's urgency: +1 with the attack element's vuln on it, +2 with Imperil (a weapon) or Magic Yield (magic) on it. */
   urgency: number;
@@ -507,8 +550,9 @@ function candidates(input: CombatInput, maxRange?: number): Candidate[] {
     if (row.priority < 0) continue;
     const weapon = rowWeapon(input, row, m);
     const locked = lock && m.guid === input.selectedGuid;
-    const c: Candidate = { m, row, needsDebuff: false, urgency: 0, locked, handLocked: locked && input.pickedByHand === m.guid, last: input.lastTarget === m.guid, swaps: 0 };
-    c.needsDebuff = nextDebuff(input, c, weapon) !== null;
+    const c: Candidate = { m, row, weapon, debuff: null, needsDebuff: false, urgency: 0, locked, handLocked: locked && input.pickedByHand === m.guid, last: input.lastTarget === m.guid, swaps: 0 };
+    c.debuff = nextDebuff(input, c, weapon);
+    c.needsDebuff = c.debuff !== null;
     c.urgency = urgency(input, c, weapon);
     if (weapon && !isWielded(input, weapon, 'weapon')) c.swaps++;
     const off = rowOffhand(input, row, weapon);
@@ -557,7 +601,7 @@ function urgency(input: CombatInput, c: Candidate, weapon: PlanItem | undefined)
 }
 
 export function pickTarget(input: CombatInput): CombatMonster | null {
-  return candidates(input)[0]?.m ?? null;
+  return planned(input, () => candidates(input)[0]?.m ?? null);
 }
 
 // ─── Spells ─────────────────────────────────────────────────────────────────
@@ -566,8 +610,10 @@ export function pickTarget(input: CombatInput): CombatMonster | null {
 const SCHOOL_SKILL: Record<string, number> = { 'creature enchantment': 31, 'item enchantment': 32, 'life magic': 33, 'war magic': 34, 'void magic': 43 };
 
 function schoolSkill(input: CombatInput, school: string): PlanSkill | undefined {
-  const k = school.toLowerCase();
-  return input.skills.find((s) => s.name.toLowerCase() === k) ?? input.skills.find((s) => s.id === SCHOOL_SKILL[k]);
+  return kept(readsOf(input)?.schools, school, () => {
+    const k = school.toLowerCase();
+    return input.skills.find((s) => s.name.toLowerCase() === k) ?? input.skills.find((s) => s.id === SCHOOL_SKILL[k]);
+  });
 }
 
 /**
@@ -586,16 +632,28 @@ function schoolSkill(input: CombatInput, school: string): PlanSkill | undefined 
  */
 function bestSpell(input: CombatInput, fam: CombatFamily | undefined, debuff = false, dist?: number): PlanSpell | null {
   if (!fam) return null;
-  const threshold = debuff && numSetting(input.settings, 'DebuffSelectionMethod') === 1 ? -Infinity : numSetting(input.settings, 'SpellDiffExcessThreshold-Hunt');
-  const fudge = numSetting(input.settings, 'SpellRangeFudge');
-  let best: PlanSpell | null = null;
-  for (const s of familySpells(input.spells, fam)) {
-    const skill = schoolSkill(input, s.school);
-    if (!skill || skill.training === 'untrained' || s.power + threshold > skill.buffed) continue;
-    if (dist !== undefined && !inSpellRange(s, dist, fudge)) continue;
-    if (!best || s.power > best.power) best = s;
-  }
-  return best;
+  const strongest = (): PlanSpell | null => {
+    const fudge = dist === undefined ? 0 : numSetting(input.settings, 'SpellRangeFudge');
+    let best: PlanSpell | null = null;
+    for (const s of castableSpells(input, fam, debuff)) {
+      if (dist !== undefined && !inSpellRange(s, dist, fudge)) continue;
+      if (!best || s.power > best.power) best = s;
+    }
+    return best;
+  };
+  return dist === undefined && !debuff ? kept(readsOf(input)?.best, fam, strongest) : strongest();
+}
+
+/** The spells of a family your skill is up to (bestSpell's rule, whatever their range), in the order you know them. */
+function castableSpells(input: CombatInput, fam: CombatFamily, debuff: boolean): PlanSpell[] {
+  const r = readsOf(input);
+  return kept(debuff ? r?.castableDebuffs : r?.castable, fam, () => {
+    const threshold = debuff && numSetting(input.settings, 'DebuffSelectionMethod') === 1 ? -Infinity : numSetting(input.settings, 'SpellDiffExcessThreshold-Hunt');
+    return familySpells(input.spells, fam).filter((s) => {
+      const skill = schoolSkill(input, s.school);
+      return !!skill && skill.training !== 'untrained' && s.power + threshold <= skill.buffed;
+    });
+  });
 }
 
 /**
@@ -721,7 +779,8 @@ function rowWeapon(input: CombatInput, row: VtMonsterRow, m?: CombatMonster): Pl
 
 /** VTank's weapon ladder for an <AUTO> row (weaponLadder.ts), over the Items-tab weapons you carry. */
 function ladderWeapon(input: CombatInput, row: VtMonsterRow, m: CombatMonster): PlanItem | undefined {
-  const listed = listedItems(input);
+  const r = readsOf(input);
+  const listed = r ? (r.listed ??= listedItems(input)) : listedItems(input);
   if (!listed.some(isWeapon)) return undefined;
   const fixed = VT_TO_ELEMENT[row.damage];
   const facts = input.monsterFacts?.(m.name);
@@ -796,6 +855,11 @@ function canDeliver(input: CombatInput, el: CombatElement, weapon: PlanItem | un
  * you can cast.
  */
 function resolveElement(input: CombatInput, damage: number, weapon: PlanItem | undefined, m?: CombatMonster): CombatElement | null {
+  // Of the monster only its name counts (the monster table's row for it).
+  const byWeapon = readsOf(input)?.elements;
+  return kept(byWeapon && kept(byWeapon, weapon, () => new Map<string, CombatElement | null>()), m ? `${damage}:${m.name}` : `${damage}`, () => elementOf(input, damage, weapon, m));
+}
+function elementOf(input: CombatInput, damage: number, weapon: PlanItem | undefined, m?: CombatMonster): CombatElement | null {
   const fixed = VT_TO_ELEMENT[damage];
   if (fixed) return fixed;
   if (damage === VT_DAMAGE.None || damage === VT_DAMAGE.Harm || damage === VT_DAMAGE.DrainAuto) return null;
@@ -899,6 +963,9 @@ function canWield(input: CombatInput, i: PlanItem): boolean {
  * (resolveElement with the era's monster table), so the arrows swap per monster.
  */
 export function ammoFor(input: CombatInput, row: VtMonsterRow, launcher: PlanItem | undefined, m?: CombatMonster): PlanItem | null {
+  return planned(input, () => rowAmmo(input, row, launcher, m));
+}
+function rowAmmo(input: CombatInput, row: VtMonsterRow, launcher: PlanItem | undefined, m?: CombatMonster): PlanItem | null {
   const wanted = resolveElement(input, row.damage === VT_DAMAGE.Prismatic ? VT_DAMAGE.Auto : row.damage, launcher, m);
   const policy = row.damage === VT_DAMAGE.Prismatic ? 'force' : row.damage === VT_DAMAGE.Auto ? 'any' : 'none';
   return ammoOf(input, launcher, wanted, policy);
@@ -950,12 +1017,19 @@ const DEBUFF_ORDER: Array<VtMonsterColumn | 'X'> = ['F', 'B', 'G', 'I', 'Y', 'V'
 
 function timeLeft(input: CombatInput, guid: number, category: number): number {
   let left = -Infinity;
-  for (const c of input.castLog) {
+  const r = readsOf(input);
+  if (r && !r.castAt) {
+    r.castAt = new Map();
+    for (const c of input.castLog) { const at = r.castAt.get(c.guid); if (at) at.push(c); else r.castAt.set(c.guid, [c]); }
+  }
+  for (const c of r ? r.castAt!.get(guid) ?? [] : input.castLog) {
     if (c.guid !== guid || c.category !== category) continue;
     left = Math.max(left, (c.at - input.now) / 1000 + c.duration);
   }
   return left;
 }
+
+interface DueDebuff { spell: PlanSpell; why: string; source: DebuffSource; dot: boolean }
 
 /**
  * The next debuff this monster needs, if any: a family member it lacks (or will lose within
@@ -967,14 +1041,17 @@ function timeLeft(input: CombatInput, guid: number, category: number): number {
  * blocked; with AllowDebuffFallback the next source is used, else that column waits (MOSS
  * CombatController: the winner stands and its column goes off for the pass).
  */
-function nextDebuff(input: CombatInput, c: Candidate, weapon: PlanItem | undefined): { spell: PlanSpell; why: string; source: DebuffSource; dot: boolean } | null {
+function nextDebuff(input: CombatInput, c: Pick<Candidate, 'm' | 'row'>, weapon: PlanItem | undefined): DueDebuff | null {
   if (c.m.magicImmune || input.monsterFacts?.(c.m.name)?.magicImmune) return null;
   const precast = numSetting(input.settings, 'DebuffPrecastSeconds');
   const aware = boolSetting(input.settings, 'UseProjectileAwareness') && c.m.blocked === true;
   const fallback = boolSetting(input.settings, 'AllowDebuffFallback');
   const method = numSetting(input.settings, 'DebuffSelectionMethod');
-  const consumables = input.consumableNames?.length ? input.items.filter((i) => input.consumableNames!.some((n) => n.toLowerCase() === i.name.toLowerCase())) : [];
-  const listed = listedItems(input, (i) => !input.debuffItemHeld?.(i.guid));
+  const readConsumables = (): PlanItem[] => (input.consumableNames?.length ? input.items.filter((i) => input.consumableNames!.some((n) => n.toLowerCase() === i.name.toLowerCase())) : []);
+  const readListed = (): PlanItem[] => listedItems(input, (i) => !input.debuffItemHeld?.(i.guid));
+  const r = readsOf(input);
+  const consumables = r ? (r.consumables ??= readConsumables()) : readConsumables();
+  const listed = r ? (r.listedForDebuffs ??= readListed()) : readListed();
   const element = resolveElement(input, c.row.damage, weapon, c.m);
   const exElement = c.row.exVuln === VT_DAMAGE.None ? null : resolveElement(input, c.row.exVuln, weapon, c.m);
   const done = new Set<number>();
@@ -1189,7 +1266,8 @@ export function petUnusable(device: PlanItem, skills: PlanSkill[], level?: numbe
  * essence's element is its UiEffects glow; one without (the golems) strikes as a bludgeon. Before
  * 2026-10-11 an essence was picked by element alone, first of the tab, unusable ones included.
  */
-export function planPet(input: CombatInput, opts: PetOptions): PetPlan | null {
+export function planPet(input: CombatInput, opts: PetOptions): PetPlan | null { return planned(input, () => petFor(input, opts)); }
+function petFor(input: CombatInput, opts: PetOptions): PetPlan | null {
   if (!opts.devices.length) return null;
   const ctx: MatchContext = { settings: input.settings };
   let chosen: { m: CombatMonster; row: VtMonsterRow } | null = null;
@@ -1237,7 +1315,8 @@ const BLOCKED = Symbol('blocked');
  * blocked debuff sources are nextDebuff's. Off, nothing is tested here (the cast itself still refuses a
  * blocked bolt: AgentApi.cast).
  */
-export function planCombat(input: CombatInput): CombatAction | null {
+export function planCombat(input: CombatInput): CombatAction | null { return planned(input, () => combatStep(input)); }
+function combatStep(input: CombatInput): CombatAction | null {
   // A monster with no debuff due and no attack column (A, R or S) is nothing to do: not a target, so
   // another monster's debuffs go out (VTank leaves it out; before 2026-10-11 a fully debuffed
   // debuff-only monster at the top stopped the fight).
@@ -1254,7 +1333,7 @@ export function planCombat(input: CombatInput): CombatAction | null {
 }
 
 function planTarget(input: CombatInput, list: Candidate[], top: Candidate, each: number): CombatAction | null | typeof BLOCKED {
-  const weapon = rowWeapon(input, top.row, top.m);
+  const weapon = top.weapon;
   const kind = weaponKind(weapon);
 
   // SwitchWandsToDebuff: a caster row weapon is wielded before debuffing too (ADV); otherwise weapons switch for the attack only.
@@ -1266,7 +1345,7 @@ function planTarget(input: CombatInput, list: Candidate[], top: Candidate, each:
   // Debuffs first, per DebuffEachFirst: 1 One (the target), 2 Priority (every monster of its priority), 3 All (CHG 0.3.0.19).
   const toDebuff = each === 3 ? list : each === 2 ? list.filter((c) => c.row.priority === top.row.priority) : [top];
   for (const c of toDebuff) {
-    const d = nextDebuff(input, c, rowWeapon(input, c.row, c.m));
+    const d = c.debuff;
     if (!d) continue;
     const a = d.source.kind === 'spell' ? cast(input, d.spell, c.m.guid, d.why) : itemDebuff(input, d.source, c.m.guid, d.why);
     return a?.kind === 'cast' && !d.dot ? { ...a, debuff: true } : a;

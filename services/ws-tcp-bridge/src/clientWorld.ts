@@ -358,24 +358,29 @@ export interface ClientWindowLoad {
   winNetMs: number | null;
   winStreamMs: number | null;
   winPhaseMs: Record<string, number> | null;
+  /** TELEM.window-automation-parts: the routine's and the agent tick's time by part (builds before 2027-01-02: absent). */
+  winRoutineMs?: Record<string, number> | null;
+  winAgentMs?: Record<string, number> | null;
 }
 function windowLoad(b: Record<string, unknown>): ClientWindowLoad {
-  const p = b.winPhaseMs;
-  let phases: Record<string, number> | null = null;
-  if (p && typeof p === 'object' && !Array.isArray(p)) {
-    phases = {};
+  const parts = (p: unknown, keys: readonly string[]): Record<string, number> | null => {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+    const out: Record<string, number> = {};
     for (const [k, v] of Object.entries(p).slice(0, MAX_PHASE_KEYS)) {
       const n = uint(v, SESSION_MS);
-      if (n !== null && (FRAME_PHASES as readonly string[]).includes(k)) phases[k] = n;
+      if (n !== null && keys.includes(k)) out[k] = n;
     }
-  }
+    return out;
+  };
   return {
     winMs: uint(b.winMs, SESSION_MS),
     winFrames: uint(b.winFrames, 1_000_000_000), winFrameMs: uint(b.winFrameMs, SESSION_MS),
     winSteps: uint(b.winSteps, 1_000_000_000), winStepMs: uint(b.winStepMs, SESSION_MS),
     winNetMsgs: uint(b.winNetMsgs, 1_000_000_000), winNetMs: uint(b.winNetMs, SESSION_MS),
     winStreamMs: uint(b.winStreamMs, SESSION_MS),
-    winPhaseMs: phases,
+    winPhaseMs: parts(b.winPhaseMs, FRAME_PHASES),
+    ...(b.winRoutineMs !== undefined ? { winRoutineMs: parts(b.winRoutineMs, ROUTINE_PHASES) } : {}),
+    ...(b.winAgentMs !== undefined ? { winAgentMs: parts(b.winAgentMs, AGENT_PHASES) } : {}),
   };
 }
 
@@ -463,6 +468,8 @@ export const MAX_PHASE_MS = 5000;
 
 /** The routine phase's parts (renderer telemetry/MainThreadCost.ts ROUTINE_PHASES): routinePhaseMs keeps only these keys. */
 export const ROUTINE_PHASES = ['scan', 'meta', 'plan', 'loot', 'nav', 'upkeep', 'other'] as const;
+/** The agent phase's parts (renderer AGENT_PHASES): winAgentMs keeps only these keys. */
+export const AGENT_PHASES = ['task', 'self', 'watch', 'objects'] as const;
 
 /** TELEM.first-minute-after-cover-programs — programsAfterCoverKinds: at most this many entries (the renderer's PROGRAM_KINDS_MAX). */
 export const PROGRAM_KINDS_MAX = 12;

@@ -637,6 +637,24 @@ describe('PERF.routine-standby-upkeep: the stand-by upkeep (Run Macro off) and a
     expect(reads).toBeLessThanOrEqual(4);
   });
 
+  it('with nothing worn running low, a step examines what you wear and not the rest of the pack', async () => {
+    const p = profile(900);
+    const pack = Array.from({ length: 100 }, (_, i) => 0x50001000 + i);
+    for (const g of pack) { (host.inv as unknown[]).push({ guid: g, name: `Sword ${g}`, where: 'main pack' }); host.appraisalDatas.set(g, data({ 158: 2, 159: 44, 160: 100 })); }
+    const examined: number[] = []; let skills = 0;
+    const exam = host.appraisalData, list = (host as unknown as { skillList?: () => unknown[] }).skillList;
+    host.appraisalData = (g) => { examined.push(g); return exam.call(host, g); };
+    (host as unknown as Record<string, unknown>).skillList = () => { skills++; return list?.call(host) ?? []; };
+    api.routine.standby = () => p;
+    // Past the first step, which also looks whether a worn piece's spells are off (every 3 s).
+    await step(600);
+    examined.length = 0; skills = 0;
+    await step(2000);
+    expect(examined).toContain(AMULET);
+    expect(examined.filter((g) => pack.includes(g))).toEqual([]);
+    expect(skills).toBe(0);
+  });
+
   it('a profile edited in the window reaches the next step: a consumable added in place, the setting switched off and on, a worn item running low', async () => {
     // The window's selected profile, the same object throughout (VTankWindow edits it in place: the Consumables tab's Add pushes).
     const p = profile(100, { consumables: [] });

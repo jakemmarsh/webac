@@ -1481,7 +1481,7 @@ export class WorldReporter {
   }
 
   /** frameStep ended, drawn or not: its ms, whole and per phase (FRAME_PHASES order). Every frame, so counters only. */
-  step(drawn: boolean, ms: number, phaseMs: ArrayLike<number>): void { this.load.step(drawn, ms, phaseMs); }
+  step(drawn: boolean, ms: number, phaseMs: ArrayLike<number>, routineMs?: ArrayLike<number>, agentMs?: ArrayLike<number>): void { this.load.step(drawn, ms, phaseMs, routineMs, agentMs); }
 
   /** A press on the world canvas (select / use / mouse-look). */
   worldClick(): void {

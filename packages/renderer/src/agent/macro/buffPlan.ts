@@ -32,6 +32,7 @@
 import { vtOption } from '@ac/shared';
 import type { PlanEnchantment, PlanSkill, PlanSpell } from '@ac/shared';
 import { magicSkillChance } from '../magicChance.ts';
+import { indexSettings, type SettingsIndex } from './settingsIndex.ts';
 
 // ── what a family buffs ──
 
@@ -353,13 +354,10 @@ function planRank(t: BuffTarget): number {
 /** The school a PlanSpell names, as the spell table's number. */
 const SCHOOL_NAMES: Record<string, number> = { 'war magic': 1, 'life magic': 2, 'item enchantment': 3, 'creature enchantment': 4, 'void magic': 5 };
 
-function setting(settings: Record<string, string | number | boolean>, name: string): string | number | boolean {
+function setting(settings: SettingsIndex, name: string): string | number | boolean {
   const opt = vtOption(name);
   const want = (opt?.name ?? name).toLowerCase();
-  for (const [k, v] of Object.entries(settings)) {
-    if (k.toLowerCase() === want || vtOption(k)?.name.toLowerCase() === want) return v;
-  }
-  return opt?.default ?? '';
+  return settings.has(want) ? settings.get(want)! : opt?.default ?? '';
 }
 const num = (v: string | number | boolean, d: number): number => {
   const n = typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : Number(v);
@@ -368,7 +366,7 @@ const num = (v: string | number | boolean, d: number): number => {
 const bool = (v: string | number | boolean): boolean => v === true || v === 1 || (typeof v === 'string' && /^(true|1|yes|on)$/i.test(v.trim()));
 
 /** The elements a prot or bane profile keeps: its enum value's letters (vtankOptions' values), All, None, or the Custom letter string. */
-function profileElements(settings: Record<string, string | number | boolean>, enumName: string, lettersName: string): Set<BuffElement> {
+function profileElements(settings: SettingsIndex, enumName: string, lettersName: string): Set<BuffElement> {
   const opt = vtOption(enumName);
   const v = Math.round(num(setting(settings, enumName), Number(opt?.default ?? 2)));
   const label = opt?.values?.[v] ?? 'All';
@@ -385,7 +383,8 @@ const trained = (s: PlanSkill | undefined): boolean => !!s && (s.training === 't
  * cast now (`due`), in plan order. With Enable Buffing off nothing is due.
  */
 export function planBuffs(input: BuffPlanInput): { wanted: PlannedBuff[]; due: PlannedBuff[]; noSelf: NoSelfBuff[]; untrained: UntrainedBuff[] } {
-  const { families, settings } = input;
+  const { families } = input;
+  const settings = indexSettings(input.settings);
   const threshold = num(setting(settings, 'SpellDiffExcessThreshold-Buff'), 5);
   // BuffCastRecast raises both thresholds for a while after a buff; VTank never goes below 10 s.
   const recast = Math.max(0, input.recastExtra ?? 0);

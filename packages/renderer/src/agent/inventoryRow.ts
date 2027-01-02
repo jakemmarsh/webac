@@ -9,7 +9,17 @@
  * it is non-zero (:785; ItemWorkmanship / NumItemsInMaterial, WorldObject_Properties.cs:1560).
  */
 
-import { currentBurden } from '@ac/shared';
+import { EquipMask, currentBurden } from '@ac/shared';
+
+const SLOT_BITS = Object.entries(EquipMask).filter((e): e is [string, number] => typeof e[1] === 'number' && e[1] !== 0 && (e[1] & (e[1] - 1)) === 0);
+/** Each mask's names, worked out once (a pack's items share a few masks; the names never change). */
+const slotNamesOf = new Map<number, string>();
+/** The EquipMask slots of a mask by name, joined by '+' (an inventory row's `slot` and `fits`). */
+export function slotNames(mask: number): string {
+  let names = slotNamesOf.get(mask);
+  if (names === undefined) slotNamesOf.set(mask, (names = SLOT_BITS.filter(([, v]) => mask & v).map(([k]) => k).join('+')));
+  return names;
+}
 
 /** How many appraisals the page keeps for the agent tools (main.ts agentAppraisals). */
 export const APPRAISALS_KEPT = 500;
