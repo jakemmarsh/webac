@@ -48,7 +48,7 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
       text: (text: string) => { const s = domWindow.document.createElement('span'); s.textContent = text; return s; },
       measure: (_r: string, t: string) => t.length * 6, textColor: () => null, lineHeight: () => 12, bindEditField: () => null,
       onlineColor: 'green', attachScale: () => {}, plate: () => domWindow.document.createElement('div'),
-      message: () => {}, textEntry: () => {}, confirmExit: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
+      message: () => {}, textEntry: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
     };
     const decided: Array<[boolean, boolean]> = [];
     const copied: string[] = [];
@@ -231,7 +231,7 @@ describe('ConnectScreen — an unknown or expired connect link says so', () => {
       text: (text: string) => { const sp = domWindow.document.createElement('span'); sp.textContent = text; return sp; },
       measure: (_r: string, t: string) => t.length * 5, textColor: () => null, lineHeight: () => 12, bindEditField: () => null,
       onlineColor: 'green', attachScale: () => {}, plate: () => domWindow.document.createElement('div'),
-      message: () => {}, textEntry: () => {}, confirmExit: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
+      message: () => {}, textEntry: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
     };
     const urls: string[] = [];
     let i = 0;

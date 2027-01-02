@@ -17,6 +17,7 @@ import {
 } from './WebGlDiagnosis.js';
 import { renderAdaptConfigFor, type RenderAdaptConfig } from '../scene/RenderScale.js';
 import { showBootNotice } from './BootNotice.js';
+import { hidesSoftwareGraphics, slowDrawMs, SLOW_DRAW_MS } from './SlowGraphicsProbe.js';
 
 export interface CapabilityProblem {
   id: 'webgl2' | 'websocket' | 'decompression' | 'memory' | 'pointer';
@@ -106,18 +107,23 @@ export function probeCapabilities(win: Window & typeof globalThis): CapabilityEn
   try { renderAdapt = new URLSearchParams(win.location?.search ?? '').get('renderAdapt'); } catch { renderAdapt = null; }
   const mem = (win.navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   const mq = (q: string) => { try { return win.matchMedia(q).matches; } catch { return true; } };
+  const platform = detectHelpPlatform(win.navigator as Navigator & { userAgentData?: { platform?: string; brands?: Array<{ brand: string }> } });
+  // UX.slow-webkitgtk-browser — only the browser family whose renderer name says nothing is timed; every other
+  // one is read by name. Slow counts as software graphics (the adaptation), and like them it is never shown.
+  const drawMs = webgl2 && hidesSoftwareGraphics(platform, rendererString) ? slowDrawMs(() => win.document.createElement('canvas')) : null;
+  const slowBrowser = drawMs !== null && drawMs >= SLOW_DRAW_MS;
   return {
     webgl2,
     websocket: typeof win.WebSocket === 'function',
     decompressionStream: typeof (win as unknown as { DecompressionStream?: unknown }).DecompressionStream === 'function',
     deviceMemoryGb: typeof mem === 'number' && mem > 0 ? mem : null,
     finePointer: mq('(pointer: fine)') || mq('(any-pointer: fine)'),
-    softwareGpu: webgl2 && classifyGpu(rendererString) === 'software',
+    softwareGpu: webgl2 && (slowBrowser || classifyGpu(rendererString) === 'software'),
     webdriver: win.navigator.webdriver === true,
     renderAdapt,
     webgl2Failure: probe.failure,
     site,
-    platform: detectHelpPlatform(win.navigator as Navigator & { userAgentData?: { platform?: string; brands?: Array<{ brand: string }> } }),
+    platform,
   };
 }
 

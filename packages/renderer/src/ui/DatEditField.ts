@@ -166,7 +166,7 @@ export interface DatEditFieldOptions {
   /**
    * Draw one mask glyph (pickMaskGlyph) per character instead of the text —
    * the launcher password. The caret, selection and clicks use the mask's
-   * advances; the real value never reaches the canvas.
+   * advances; the real value reaches the canvas only after setMasked(false).
    */
   masked?: boolean;
 }
@@ -176,6 +176,8 @@ export interface DatEditFieldHandle {
   refresh(): void;
   /** The painted layer (tests, probes). */
   readonly layer: HTMLElement;
+  /** UX.password-eye — draw the value itself (false) or the mask (true). A field made unmasked stays so. */
+  setMasked(masked: boolean): void;
   destroy(): void;
 }
 
@@ -191,7 +193,8 @@ export function attachDatEditField(
   const now = opts.now ?? (() => performance.now());
   const marginLeft = opts.marginLeft ?? 0;
   const marginRight = opts.marginRight ?? 0;
-  const mask = opts.masked ? pickMaskGlyph(font) : null;
+  const maskGlyph = opts.masked ? pickMaskGlyph(font) : null;
+  let mask = maskGlyph;
   /** What the field draws: the value, or one mask glyph per UTF-16 unit (so indices line up). */
   const shown = (): string => (mask ? mask.repeat(input.value.length) : input.value);
 
@@ -359,6 +362,7 @@ export function attachDatEditField(
   return {
     layer,
     refresh: moved,
+    setMasked(masked: boolean): void { mask = masked ? maskGlyph : null; moved(); },
     destroy(): void {
       if (timer !== null) clearInterval(timer);
       input.removeEventListener('mousedown', onDown);
@@ -544,7 +548,7 @@ export function scrollForCaretY(scroll: number, caretY: number, lineHeight: numb
   return scroll + viewHeight < caretY + h ? caretY + h - viewHeight : caretY;
 }
 
-export interface DatTextAreaHandle extends DatEditFieldHandle {
+export interface DatTextAreaHandle extends Omit<DatEditFieldHandle, 'setMasked'> {
   /** The current glyph lines (tests, probes). */
   lines(): readonly EditLine[];
   /** The font's maxCharHeight — one line, the scrollbar's step. */

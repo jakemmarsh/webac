@@ -374,7 +374,6 @@ describe('LauncherScreen (behavioral, fake kit)', () => {
       plate: () => domWindow.document.createElement('div'),
       message: (t: string) => { messages.push(t); },
       textEntry: (_p: string, done: (t: string) => void) => { entries.push(done); },
-      confirmExit: () => {},
       openCredits: () => {},
       justifyLabel: () => {},
       tagElement: () => {},
@@ -1382,6 +1381,76 @@ describe('LauncherScreen (behavioral, fake kit)', () => {
     expect(k.mount.querySelector('.launcher-custom')?.textContent).toBe('CUSTOM…');
   });
 
+  it('UX.launcher-exit-looks-dead: the launcher has no EXIT (it could only reload onto itself); CREDITS and CUSTOM stay', async () => {
+    const k = makeKit();
+    const screen = new mod.LauncherScreen(k.kit, {
+      bridgeUrl: BRIDGE, storage: new MemStorage(), loadDirectory: async () => ({ mode: 'multi', worlds: worlds() }),
+    });
+    void screen.run();
+    await screen.loaded;
+    const labels = [...k.mount.querySelectorAll('button')].map((b) => b.textContent ?? '');
+    expect(labels.some((t) => /EXIT/.test(t))).toBe(false);
+    expect(labels.some((t) => /CREDITS/.test(t))).toBe(true);
+    expect(labels.some((t) => /CUSTOM/.test(t))).toBe(true);
+  });
+
+  it('UX.password-eye: a small eye in the password box shows what was typed, and a login hides it again', async () => {
+    const k = makeKit();
+    const masked: boolean[] = [];
+    (k.kit as Record<string, unknown>).bindEditField = () => ({ refresh() {}, destroy() {}, setMasked: (m: boolean) => { masked.push(m); } });
+    const screen = new mod.LauncherScreen(k.kit, {
+      bridgeUrl: BRIDGE, prefillAccount: 'olthoi', storage: new MemStorage(),
+      loadDirectory: async () => ({ mode: 'multi', worlds: worlds() }),
+    });
+    const done: Promise<{ password: string }> = screen.run();
+    await screen.loaded;
+    const Ev = domWindow.Event as unknown as typeof Event;
+    const password = k.mount.querySelector('.launcher-password') as HTMLInputElement;
+    const eyes = k.mount.querySelectorAll('.launcher-password-eye');
+    expect(eyes).toHaveLength(1); // the account has none
+    const eye = eyes[0] as HTMLButtonElement;
+    const type = (v: string) => { password.value = v; password.dispatchEvent(new Ev('input', { bubbles: true })); };
+    // Nothing to show: no eye.
+    expect(eye.style.display).toBe('none');
+    type('hunter2');
+    expect(eye.style.display).toBe('flex');
+    expect(eye.type).toBe('button'); // never submits the form
+    expect(eye.getAttribute('aria-label')).toBe('Show password');
+    eye.click();
+    expect(masked).toEqual([false]);
+    expect(eye.getAttribute('aria-pressed')).toBe('true');
+    expect(eye.getAttribute('aria-label')).toBe('Hide password');
+    expect(password.type).toBe('password'); // password managers still see a login form
+    type('hunter22'); // typing on keeps it shown
+    expect(masked).toEqual([false]);
+    type('');
+    expect(masked).toEqual([false, true]); // an emptied box starts masked again
+    expect(eye.style.display).toBe('none');
+    type('hunter3');
+    eye.click();
+    screen.attemptEnter();
+    expect(masked).toEqual([false, true, false, true]);
+    expect((await done).password).toBe('hunter3');
+  });
+
+  it('UX.password-eye: without the DAT font the input itself shows and hides', async () => {
+    const k = makeKit();
+    const screen = new mod.LauncherScreen(k.kit, {
+      bridgeUrl: BRIDGE, prefillAccount: 'olthoi', storage: new MemStorage(),
+      loadDirectory: async () => ({ mode: 'multi', worlds: worlds() }),
+    });
+    void screen.run();
+    await screen.loaded;
+    const password = k.mount.querySelector('.launcher-password') as HTMLInputElement;
+    const eye = k.mount.querySelector('.launcher-password-eye') as HTMLButtonElement;
+    password.value = 'pw';
+    password.dispatchEvent(new (domWindow.Event as unknown as typeof Event)('input', { bubbles: true }));
+    eye.click();
+    expect(password.type).toBe('text');
+    eye.click();
+    expect(password.type).toBe('password');
+  });
+
   it('RECON.dom-chrome-sweep.d: the account field draws in the DialogFactory edit font (DatEditField); the password keeps its masked input', async () => {
     const { attachDatEditField } = await import('../packages/renderer/src/ui/DatEditField');
     const { LAUNCHER_TEXT } = mod;
@@ -1505,7 +1574,7 @@ describe('ERA.dm-support: LauncherScreen era handling (fake kit)', () => {
         measure: (_r: string, t: string) => t.length * 5, textColor: () => null, lineHeight: () => 12, bindEditField: () => null, onlineColor: 'green',
         attachScale: () => {}, plate: () => domWindow.document.createElement('div'), message: () => {},
         textEntry: (_p: string, done: (t: string) => void) => { entries.push(done); },
-        confirmExit: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
+        openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
       },
     };
   }
@@ -1598,7 +1667,7 @@ describe('ERA.ac1999: a world\'s era is its compat chip, the same mechanism for 
       text: (t: string) => { const e = domWindow.document.createElement('span'); e.textContent = t; return e; },
       measure: (_r: string, t: string) => t.length * 5, textColor: () => null, lineHeight: () => 12, bindEditField: () => null, onlineColor: 'green',
       attachScale: () => {}, plate: () => domWindow.document.createElement('div'), message: () => {},
-      textEntry: () => {}, confirmExit: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
+      textEntry: () => {}, openCredits: () => {}, justifyLabel: () => {}, tagElement: () => {},
     };
     const worlds: World[] = [
       listed(),

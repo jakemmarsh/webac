@@ -6305,19 +6305,6 @@ export class GameUI {
       plate: (w, h) => this.buildDialogPlate(w, h),
       message: (text, onOk) => { this.showMessageDialog(text, onOk); },
       textEntry: (prompt, onDone) => this.showTextEntryDialog(prompt, onDone),
-      // EXIT's ConfirmExit dialog; on the launcher the epilogue's Device::Done
-      // relaunches by reloading the page (there is no session to relaunch).
-      confirmExit: () => {
-        if (this.confirmExitContext) return;
-        this.showConfirmationDialog(getString(240704596) ?? 'Are you sure you want to leave?', (accepted) => {
-          if (!accepted) return;
-          this.hideMessageDialog();
-          this.screenContainer.innerHTML = '';
-          this.screenContainer.style.display = 'block';
-          this.screenContainer.appendChild(buildEpilogueFrame({ onExit: () => { this.onRelaunch?.(); window.location.reload(); } }));
-        });
-        this.confirmExitContext = true;
-      },
       openCredits: (frame, mods) => { this.showCredits(frame, mods); },
       justifyLabel: (btn) => this.justifyDatButtonLabel(btn),
       tagElement: (el, layoutId, elementId) => tagLayoutElement(el, layoutId, elementId),
@@ -39592,8 +39579,6 @@ export class GameUI {
     if (inner) inner.remove();
   }
 
-  /** Called just before the launcher's epilogue relaunches by reloading the page (telemetry: a deliberate reload). */
-  onRelaunch: (() => void) | null = null;
 
   /** Whether the Disconnected screen is the current screen (gmUIFlow's mode == 0x10000002 guard). */
   get disconnectedScreenShown(): boolean {

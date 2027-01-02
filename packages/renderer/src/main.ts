@@ -9048,7 +9048,6 @@ async function main() {
    * telemetry off too, unlike the reporter's flag.
    */
   const preworldScreenAtDrop = (live: boolean): PreworldScreen => preworldScreenFor(screenState(live));
-  gameUI.onRelaunch = () => preworldReporter?.leavingForReload('epilogue');
   gameUI.pluginUsage = automationReporter;
   worldReporter?.setSources({
     screen: () => {

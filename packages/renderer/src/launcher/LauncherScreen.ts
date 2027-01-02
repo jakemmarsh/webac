@@ -152,7 +152,7 @@ export interface LauncherKit {
    * input keeps the keys. Null without the font (the input stays as styled).
    * `hJustify` overrides the desc's p20 justification.
    */
-  bindEditField(input: HTMLInputElement, host: HTMLElement, ref: string, hJustify?: number, masked?: boolean): { refresh(): void; destroy(): void } | null;
+  bindEditField(input: HTMLInputElement, host: HTMLElement, ref: string, hJustify?: number, masked?: boolean): { refresh(): void; setMasked?(masked: boolean): void; destroy(): void } | null;
   /** The online colour (the 0x06004d17 presence bullet's green, AC_COLORS.onlineGreen). */
   onlineColor: string;
   attachScale(inner: HTMLElement): void;
@@ -162,8 +162,6 @@ export interface LauncherKit {
   message(text: string, onOk?: () => void): void;
   /** DialogFactory text-entry dialog. */
   textEntry(prompt: string, onDone: (typed: string) => void): void;
-  /** EXIT's "Are you sure you want to leave?" confirmation. */
-  confirmExit(): void;
   /** CREDITS → gmCreditsUI over `frame` (the 800x600 box); `mods` = the click's modifier keys. */
   openCredits(frame: HTMLElement, mods?: { altKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean }): void;
   /** Place a plate button's label where the DAT justification puts it. */
@@ -348,7 +346,9 @@ export class LauncherScreen {
   private loginEl: HTMLElement | null = null;
   private accountInput: HTMLInputElement | null = null;
   private accountField: { refresh(): void; destroy(): void } | null = null;
-  private passwordField: { refresh(): void; destroy(): void } | null = null;
+  private passwordField: { refresh(): void; setMasked?(masked: boolean): void; destroy(): void } | null = null;
+  /** UX.password-eye — masks the password again; null before the login box is built. */
+  private hidePassword: (() => void) | null = null;
   private passwordInput: HTMLInputElement | null = null;
   private done = false;
   /** A list texture was not resident yet when last drawn (streamed DATs). */
@@ -815,6 +815,7 @@ export class LauncherScreen {
     this.passwordInput.classList.add('launcher-password');
     this.passwordField?.destroy();
     this.passwordField = this.kit.bindEditField(this.passwordInput, this.passwordInput.parentElement!, LAUNCHER_TEXT.edit, 0, true);
+    this.buildPasswordEye(this.passwordInput, editColor);
     // Hidden submit so Enter in either field submits the form (and password
     // managers see a real login form).
     const submit = document.createElement('button');
@@ -824,6 +825,67 @@ export class LauncherScreen {
     form.appendChild(submit);
     this.loginEl = form;
     inner.appendChild(form);
+  }
+
+  /**
+   * UX.password-eye — a small eye inside the password box that shows what was typed (Jake,
+   * 2027-01-02: "a subtle eye icon button within the input. unobtrusive"). Servers create an account
+   * with whatever is typed, so a typo behind the dots locks the player out. Browser UX: retail had no
+   * in-client login. It is there only while the box holds text, and a login hides the text again. The
+   * <input> stays type=password for password managers; only the painted layer changes (without the DAT
+   * font, the input's own type does).
+   */
+  private buildPasswordEye(input: HTMLInputElement, color: string): void {
+    const host = input.parentElement!;
+    const frame = host.parentElement!;
+    // The text ends before the eye.
+    host.style.width = 'calc(100% - 28px)';
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'launcher-password-eye';
+    Object.assign(eye.style, {
+      position: 'absolute', right: '4px', top: '4px', width: '18px', height: '16px', zIndex: '6',
+      padding: '0', margin: '0', border: 'none', background: 'transparent', color, cursor: 'pointer',
+      alignItems: 'center', justifyContent: 'center', lineHeight: '0',
+    });
+    // Edge draws its own reveal button in a password box: one eye is enough, and its would show the transparent text.
+    const edge = document.createElement('style');
+    edge.textContent = '.launcher-password::-ms-reveal{display:none}';
+    frame.appendChild(edge);
+    let shown = false;
+    let lit = false;
+    const light = (): void => { eye.style.opacity = lit ? '0.95' : '0.5'; };
+    const present = (): void => { eye.style.display = input.value ? 'flex' : 'none'; };
+    const draw = (): void => {
+      const label = shown ? 'Hide password' : 'Show password';
+      eye.title = label;
+      eye.setAttribute('aria-label', label);
+      eye.setAttribute('aria-pressed', String(shown));
+      eye.innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.1" '
+        + 'stroke-linecap="round" aria-hidden="true"><path d="M1 7c1.6-2.7 3.6-4 6-4s4.4 1.3 6 4c-1.6 2.7-3.6 4-6 4S2.6 9.7 1 7z"/>'
+        + `<circle cx="7" cy="7" r="1.8"/>${shown ? '<path d="M2.5 12 11.5 2"/>' : ''}</svg>`;
+    };
+    const show = (on: boolean): void => {
+      present();
+      if (on === shown) return;
+      shown = on;
+      if (this.passwordField?.setMasked) this.passwordField.setMasked(!on);
+      else input.type = on ? 'text' : 'password';
+      draw();
+    };
+    this.hidePassword = () => show(false);
+    // The press keeps the cursor in the box.
+    eye.addEventListener('mousedown', (e) => e.preventDefault());
+    eye.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); show(!shown); });
+    for (const [type, on] of [['mouseenter', true], ['mouseleave', false], ['focus', true], ['blur', false]] as const) {
+      eye.addEventListener(type, () => { lit = on; light(); });
+    }
+    // An emptied box starts masked again. 'change' too: some password managers send only that.
+    for (const type of ['input', 'change']) input.addEventListener(type, () => show(shown && input.value !== ''));
+    light();
+    present();
+    draw();
+    frame.appendChild(eye);
   }
 
   private plateButton(
@@ -844,8 +906,10 @@ export class LauncherScreen {
     // DELETE slot → Custom…
     const custom = this.plateButton(inner, EL_DELETE, 36, 522, 170, 99, 'CUSTOM…', LAUNCHER_TEXT.button, plate, () => this.promptCustom());
     custom.classList.add('launcher-custom');
-    this.plateButton(inner, EL_CREDITS, 465, 522, 170, 99, 'CREDITS', descRef(CHARSEL_LAYOUT, EL_CREDITS), plate, (e) => this.kit.openCredits(inner, e));
-    this.plateButton(inner, EL_EXIT, 615, 522, 170, 99, 'EXIT', descRef(CHARSEL_LAYOUT, EL_EXIT), plate, () => this.kit.confirmExit());
+    // UX.launcher-exit-looks-dead (Jake, 2027-01-02: "just remove the exit button"): no EXIT here. Retail's ended the
+    // program; a page can't close its own tab, so ours reloaded onto this same screen and 14 of 30 tabs pressed it
+    // again. CREDITS takes its corner. Character select keeps its EXIT, which does go somewhere (the server select).
+    this.plateButton(inner, EL_CREDITS, 615, 522, 170, 99, 'CREDITS', descRef(CHARSEL_LAYOUT, EL_CREDITS), plate, (e) => this.kit.openCredits(inner, e));
   }
 
   // ─── State → DOM ──────────────────────────────────────
@@ -1315,6 +1379,7 @@ export class LauncherScreen {
       return;
     }
     this.done = true;
+    this.hidePassword?.();
     this.loadGen++;
     this.clearRetryTimer();
     const finish = (): void => {

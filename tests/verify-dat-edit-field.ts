@@ -166,6 +166,31 @@ describe('attachDatEditField', () => {
     expect(input.value).toBe('hiW');
   });
 
+  // UX.password-eye — the launcher's eye shows the value and hides it again.
+  it('setMasked(false) draws the value with its own advances, setMasked(true) the dots again', () => {
+    const { input, handle } = mount({ masked: true });
+    input.type = 'password';
+    input.value = 'hiW';
+    input.focus();
+    input.setSelectionRange(2, 2);
+    const drawn = () => handle.layer.querySelector('canvas')?.dataset.text;
+    const caretLeft = () => (handle.layer.querySelector('.ac-dat-edit-caret') as HTMLElement).style.left;
+    handle.setMasked(false);
+    expect(drawn()).toBe('hiW');
+    expect(caretLeft()).toBe('9px'); // 'h' (6) + 'i' (3)
+    expect(input.type).toBe('password');
+    handle.setMasked(true);
+    expect(drawn()).toBe('\u25CF\u25CF\u25CF');
+    expect(caretLeft()).toBe('12px');
+  });
+
+  it('a field made unmasked stays unmasked', () => {
+    const { input, handle } = mount();
+    input.value = 'name';
+    handle.setMasked(true);
+    expect(handle.layer.querySelector('canvas')?.dataset.text).toBe('name');
+  });
+
   it('picks the dot when the font has it, else the next mask glyph it carries', () => {
     expect(MASK_GLYPHS[0]).toBe('\u25CF');
     const has = (cps: number[]) => ({ getChar: (cp: number) => (cps.includes(cp) ? {} : undefined) });
